@@ -792,20 +792,21 @@ def inject_custom_css() -> None:
         }
         .mrm-transit-box {
             font-size: 0.85rem;
-            padding: 0.55rem 0.75rem;
+            padding: 0.6rem 0.85rem;
             border-radius: 8px;
             background: rgba(37, 99, 235, 0.06);
             border: 1px solid rgba(37, 99, 235, 0.16);
             margin-top: 0.45rem;
-            margin-bottom: 0.5rem;
+            margin-bottom: 0.65rem;
         }
         .mrm-ai-box {
             font-size: 0.87rem;
-            padding: 0.6rem 0.8rem;
+            padding: 0.75rem 0.95rem;
             border-radius: 8px;
             background: rgba(128, 128, 128, 0.06);
             border-left: 3px solid #2563eb;
             margin-top: 0.4rem;
+            margin-bottom: 0.95rem;
         }
         .mrm-status-box {
             padding: 0.75rem 0.9rem;
@@ -1587,7 +1588,7 @@ def _render_opportunity_card(
     is_watch_later = "watch_later" in saved_lists
 
     with st.container(border=True):
-        top_left, top_right = st.columns([4.7, 1.3], vertical_alignment="top")
+        top_left, top_right = st.columns([5.0, 1.25], vertical_alignment="top")
 
         with top_left:
             st.markdown(
@@ -1602,6 +1603,7 @@ def _render_opportunity_card(
                     {vs_zone_html}
                     {"".join(badges)}
                 </div>
+                {thumb_strip_html}
                 """,
                 unsafe_allow_html=True,
             )
@@ -1609,75 +1611,73 @@ def _render_opportunity_card(
         with top_right:
             st.markdown(
                 f"""
-                <div style="text-align:right; margin-bottom:0.2rem;">
+                <div style="text-align:right; margin-bottom:0.65rem;">
                     <div class="mrm-price">{price_txt}<span style="font-size:0.8rem; font-weight:500;">/mes</span></div>
                     <div class="mrm-subprice">{ppsqm_txt}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
-            _, icon_fav_col, icon_later_col = st.columns([1.0, 1.0, 1.0], gap="small")
-            with icon_fav_col:
-                if st.button(
-                    "⭐" if is_favorite else "☆",
-                    key=f"{key_prefix}_fav_{listing_id}",
-                    type="tertiary",
-                    help="Quitar de favoritos" if is_favorite else "Añadir a favoritos",
-                ):
-                    if auth_user is None:
-                        st.toast(
-                            "Inicia sesión en la barra lateral para guardar favoritos en tu cuenta.",
-                            icon="🔒",
+            if st.button(
+                "⭐ Favorito" if is_favorite else "☆ Favorito",
+                key=f"{key_prefix}_fav_{listing_id}",
+                type="primary" if is_favorite else "secondary",
+                use_container_width=True,
+                help="Quitar de favoritos" if is_favorite else "Añadir a favoritos",
+            ):
+                if auth_user is None:
+                    st.toast(
+                        "Inicia sesión en la barra lateral para guardar favoritos en tu cuenta.",
+                        icon="🔒",
+                    )
+                else:
+                    with session_scope() as session:
+                        get_or_create_user_profile(
+                            session,
+                            user_id=auth_user.id,
+                            email=auth_user.email,
+                            display_name=auth_user.display_name,
                         )
-                    else:
-                        with session_scope() as session:
-                            get_or_create_user_profile(
-                                session,
-                                user_id=auth_user.id,
-                                email=auth_user.email,
-                                display_name=auth_user.display_name,
-                            )
-                            added = toggle_saved_listing(
-                                session, auth_user.id, listing_id, "favorite"
-                            )
-                        st.toast(
-                            "Añadido a tus favoritos." if added else "Eliminado de favoritos.",
-                            icon="⭐" if added else "🗑️",
+                        added = toggle_saved_listing(
+                            session, auth_user.id, listing_id, "favorite"
                         )
-                        st.rerun()
+                    st.toast(
+                        "Añadido a tus favoritos." if added else "Eliminado de favoritos.",
+                        icon="⭐" if added else "🗑️",
+                    )
+                    st.rerun()
 
-            with icon_later_col:
-                if st.button(
-                    "📌" if is_watch_later else "🔖",
-                    key=f"{key_prefix}_later_{listing_id}",
-                    type="tertiary",
-                    help="Quitar de ver más tarde" if is_watch_later else "Guardar para ver más tarde",
-                ):
-                    if auth_user is None:
-                        st.toast(
-                            "Inicia sesión en la barra lateral para guardar anuncios para más tarde.",
-                            icon="🔒",
+            if st.button(
+                "📌 Guardado" if is_watch_later else "🔖 Más tarde",
+                key=f"{key_prefix}_later_{listing_id}",
+                type="primary" if is_watch_later else "secondary",
+                use_container_width=True,
+                help="Quitar de ver más tarde" if is_watch_later else "Guardar para ver más tarde",
+            ):
+                if auth_user is None:
+                    st.toast(
+                        "Inicia sesión en la barra lateral para guardar anuncios para más tarde.",
+                        icon="🔒",
+                    )
+                else:
+                    with session_scope() as session:
+                        get_or_create_user_profile(
+                            session,
+                            user_id=auth_user.id,
+                            email=auth_user.email,
+                            display_name=auth_user.display_name,
                         )
-                    else:
-                        with session_scope() as session:
-                            get_or_create_user_profile(
-                                session,
-                                user_id=auth_user.id,
-                                email=auth_user.email,
-                                display_name=auth_user.display_name,
-                            )
-                            added = toggle_saved_listing(
-                                session, auth_user.id, listing_id, "watch_later"
-                            )
-                        st.toast(
-                            "Guardado para ver más tarde." if added else "Quitado de ver más tarde.",
-                            icon="🔖" if added else "🗑️",
+                        added = toggle_saved_listing(
+                            session, auth_user.id, listing_id, "watch_later"
                         )
-                        st.rerun()
+                    st.toast(
+                        "Guardado para ver más tarde." if added else "Quitado de ver más tarde.",
+                        icon="🔖" if added else "🗑️",
+                    )
+                    st.rerun()
 
         st.markdown(
             f"""
-            {thumb_strip_html}
             <div class="mrm-transit-box">{transit_html}</div>
             {ai_block_html}
             """,
