@@ -1135,6 +1135,14 @@ def render_sidebar(
         hide_seasonal = st.checkbox("Ocultar alquiler temporal", value=False)
         only_active = st.checkbox("Solo anuncios activos", value=True)
 
+        st.divider()
+        show_gemini_analysis = st.toggle(
+            "🤖 Mostrar Análisis Gemini en tarjetas",
+            value=True,
+            key="sidebar_show_gemini",
+            help="Activa o desactiva el bloque de resumen, pros y contras de Gemini en cada tarjeta.",
+        )
+
     # Apply filters safely
     filtered = listings_df.copy()
     if len(filtered) > 0:
@@ -1236,6 +1244,7 @@ def render_sidebar(
         "min_transit_score": min_transit_score,
         "hide_seasonal": hide_seasonal,
         "only_active": only_active,
+        "show_gemini_analysis": show_gemini_analysis,
     }
     return filtered, filters_meta, auth_user
 
@@ -1449,6 +1458,7 @@ def _render_opportunity_card(
     auth_user: AuthUser | None = None,
     saved_map: dict[int, dict[str, str | None]] | None = None,
     key_prefix: str = "opps",
+    show_gemini: bool = True,
 ) -> None:
     """Render a rich card for a single listing with photo strip and lightbox gallery."""
     title = _escape(row["title"])
@@ -1554,7 +1564,7 @@ def _render_opportunity_card(
     cons: list[str] = row.get("ai_cons") or []
 
     ai_block_html = ""
-    if ai_summary or pros or cons:
+    if show_gemini and (ai_summary or pros or cons):
         pros_html = "".join(
             f"<li>✅ {_escape(p)}</li>" for p in pros
         )
@@ -1689,6 +1699,7 @@ def render_tab_opportunities(
     df: pd.DataFrame,
     auth_user: AuthUser | None = None,
     saved_map: dict[int, dict[str, str | None]] | None = None,
+    show_gemini: bool = True,
 ) -> None:
     """Render Tab 1: KPI cards and ranked list of top opportunities."""
     if df.empty:
@@ -1823,6 +1834,7 @@ def render_tab_opportunities(
                 auth_user=auth_user,
                 saved_map=saved_map,
                 key_prefix="opps",
+                show_gemini=show_gemini,
             )
 
 
@@ -1835,6 +1847,7 @@ def render_tab_saved(
     listings_df: pd.DataFrame,
     auth_user: AuthUser | None,
     saved_map: dict[int, dict[str, str | None]],
+    show_gemini: bool = True,
 ) -> None:
     """Render the per-user Favorites and Watch Later tab with personal notes."""
     st.subheader("⭐ Mis publicaciones guardadas")
@@ -1895,6 +1908,7 @@ def render_tab_saved(
             auth_user=auth_user,
             saved_map=saved_map,
             key_prefix="saved",
+            show_gemini=show_gemini,
         )
 
         # Personal note editor for this saved listing
@@ -3034,11 +3048,23 @@ def main() -> None:
         ]
     )
 
+    show_gemini = bool(filters_meta.get("show_gemini_analysis", True))
+
     with tab_opps:
-        render_tab_opportunities(filtered_df, auth_user=auth_user, saved_map=saved_map)
+        render_tab_opportunities(
+            filtered_df,
+            auth_user=auth_user,
+            saved_map=saved_map,
+            show_gemini=show_gemini,
+        )
 
     with tab_saved:
-        render_tab_saved(listings_df, auth_user=auth_user, saved_map=saved_map)
+        render_tab_saved(
+            listings_df,
+            auth_user=auth_user,
+            saved_map=saved_map,
+            show_gemini=show_gemini,
+        )
 
     with tab_trends:
         render_tab_trends(filtered_df, zone_stats_df, filters_meta)
