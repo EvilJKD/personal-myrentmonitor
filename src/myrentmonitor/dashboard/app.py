@@ -1581,10 +1581,17 @@ def _render_opportunity_card(
         summary_html = f"<div>🤖 <strong>Análisis Gemini:</strong> {_escape(ai_summary)}</div>" if ai_summary else ""
         ai_block_html = f'<div class="mrm-ai-box">{summary_html}{lists_html}</div>'
 
-    card_html = f"""
-    <div class="mrm-card">
-        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:1rem; flex-wrap:wrap;">
-            <div style="flex:1; min-width:260px;">
+    listing_id = int(row["id"])
+    saved_lists = (saved_map or {}).get(listing_id, {})
+    is_favorite = "favorite" in saved_lists
+    is_watch_later = "watch_later" in saved_lists
+
+    with st.container(border=True):
+        top_left, top_right = st.columns([4.7, 1.3], vertical_alignment="top")
+
+        with top_left:
+            st.markdown(
+                f"""
                 <div class="mrm-title">
                     <a href="{url}" target="_blank" rel="noopener noreferrer">{title} ↗</a>
                 </div>
@@ -1595,102 +1602,87 @@ def _render_opportunity_card(
                     {vs_zone_html}
                     {"".join(badges)}
                 </div>
-            </div>
-            <div style="text-align:right; min-width:140px;">
-                <div class="mrm-price">{price_txt}<span style="font-size:0.8rem; font-weight:500;">/mes</span></div>
-                <div class="mrm-subprice">{ppsqm_txt}</div>
-            </div>
-        </div>
-        {thumb_strip_html}
-        <div class="mrm-transit-box">{transit_html}</div>
-        {ai_block_html}
-    </div>
-    """
-    st.markdown(card_html, unsafe_allow_html=True)
+                """,
+                unsafe_allow_html=True,
+            )
 
-    listing_id = int(row["id"])
-    saved_lists = (saved_map or {}).get(listing_id, {})
-    is_favorite = "favorite" in saved_lists
-    is_watch_later = "watch_later" in saved_lists
+        with top_right:
+            st.markdown(
+                f"""
+                <div style="text-align:right; margin-bottom:0.2rem;">
+                    <div class="mrm-price">{price_txt}<span style="font-size:0.8rem; font-weight:500;">/mes</span></div>
+                    <div class="mrm-subprice">{ppsqm_txt}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            _, icon_fav_col, icon_later_col = st.columns([1.0, 1.0, 1.0], gap="small")
+            with icon_fav_col:
+                if st.button(
+                    "⭐" if is_favorite else "☆",
+                    key=f"{key_prefix}_fav_{listing_id}",
+                    type="tertiary",
+                    help="Quitar de favoritos" if is_favorite else "Añadir a favoritos",
+                ):
+                    if auth_user is None:
+                        st.toast(
+                            "Inicia sesión en la barra lateral para guardar favoritos en tu cuenta.",
+                            icon="🔒",
+                        )
+                    else:
+                        with session_scope() as session:
+                            get_or_create_user_profile(
+                                session,
+                                user_id=auth_user.id,
+                                email=auth_user.email,
+                                display_name=auth_user.display_name,
+                            )
+                            added = toggle_saved_listing(
+                                session, auth_user.id, listing_id, "favorite"
+                            )
+                        st.toast(
+                            "Añadido a tus favoritos." if added else "Eliminado de favoritos.",
+                            icon="⭐" if added else "🗑️",
+                        )
+                        st.rerun()
 
-    col_gal, col_fav, col_later, _ = st.columns([1.45, 1.3, 1.45, 2.0])
-    with col_gal:
-        if image_urls:
-            photo_word = "foto" if len(image_urls) == 1 else "fotos"
-            if st.button(
-                f"🖼️ Ver galería ({len(image_urls)} {photo_word})",
-                key=f"{key_prefix}_open_gallery_{listing_id}",
-                use_container_width=True,
-            ):
-                st.session_state["_gallery_modal"] = {
-                    "listing_id": listing_id,
-                    "title": str(row["title"]),
-                    "zone_label": str(row["zone_label"]),
-                    "listing_url": str(row["url"]),
-                    "urls": image_urls,
-                    "index": 0,
-                }
-                _open_photo_gallery()
+            with icon_later_col:
+                if st.button(
+                    "📌" if is_watch_later else "🔖",
+                    key=f"{key_prefix}_later_{listing_id}",
+                    type="tertiary",
+                    help="Quitar de ver más tarde" if is_watch_later else "Guardar para ver más tarde",
+                ):
+                    if auth_user is None:
+                        st.toast(
+                            "Inicia sesión en la barra lateral para guardar anuncios para más tarde.",
+                            icon="🔒",
+                        )
+                    else:
+                        with session_scope() as session:
+                            get_or_create_user_profile(
+                                session,
+                                user_id=auth_user.id,
+                                email=auth_user.email,
+                                display_name=auth_user.display_name,
+                            )
+                            added = toggle_saved_listing(
+                                session, auth_user.id, listing_id, "watch_later"
+                            )
+                        st.toast(
+                            "Guardado para ver más tarde." if added else "Quitado de ver más tarde.",
+                            icon="🔖" if added else "🗑️",
+                        )
+                        st.rerun()
 
-    with col_fav:
-        fav_label = "⭐ En favoritos" if is_favorite else "☆ Favorito"
-        if st.button(
-            fav_label,
-            key=f"{key_prefix}_fav_{listing_id}",
-            type="primary" if is_favorite else "secondary",
-            use_container_width=True,
-        ):
-            if auth_user is None:
-                st.toast(
-                    "Inicia sesión en la barra lateral para guardar favoritos en tu cuenta.",
-                    icon="🔒",
-                )
-            else:
-                with session_scope() as session:
-                    get_or_create_user_profile(
-                        session,
-                        user_id=auth_user.id,
-                        email=auth_user.email,
-                        display_name=auth_user.display_name,
-                    )
-                    added = toggle_saved_listing(
-                        session, auth_user.id, listing_id, "favorite"
-                    )
-                st.toast(
-                    "Añadido a tus favoritos." if added else "Eliminado de favoritos.",
-                    icon="⭐" if added else "🗑️",
-                )
-                st.rerun()
-
-    with col_later:
-        later_label = "📌 Guardado" if is_watch_later else "🔖 Ver más tarde"
-        if st.button(
-            later_label,
-            key=f"{key_prefix}_later_{listing_id}",
-            type="primary" if is_watch_later else "secondary",
-            use_container_width=True,
-        ):
-            if auth_user is None:
-                st.toast(
-                    "Inicia sesión en la barra lateral para guardar anuncios para más tarde.",
-                    icon="🔒",
-                )
-            else:
-                with session_scope() as session:
-                    get_or_create_user_profile(
-                        session,
-                        user_id=auth_user.id,
-                        email=auth_user.email,
-                        display_name=auth_user.display_name,
-                    )
-                    added = toggle_saved_listing(
-                        session, auth_user.id, listing_id, "watch_later"
-                    )
-                st.toast(
-                    "Guardado para ver más tarde." if added else "Quitado de ver más tarde.",
-                    icon="🔖" if added else "🗑️",
-                )
-                st.rerun()
+        st.markdown(
+            f"""
+            {thumb_strip_html}
+            <div class="mrm-transit-box">{transit_html}</div>
+            {ai_block_html}
+            """,
+            unsafe_allow_html=True,
+        )
 
 
 def render_tab_opportunities(
