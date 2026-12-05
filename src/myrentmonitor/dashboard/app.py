@@ -31,6 +31,7 @@ from myrentmonitor.db import (
     session_scope,
     toggle_saved_listing,
     update_saved_listing_note,
+    update_user_profile,
 )
 from myrentmonitor.models import Listing, UserProfile, UserSearchAlert, ZoneDailyStat
 
@@ -833,7 +834,15 @@ def _get_current_user() -> AuthUser | None:
     return user if isinstance(user, AuthUser) else None
 
 
-def _sync_and_store_user(user: AuthUser) -> None:
+def _sync_and_store_user(
+    user: AuthUser,
+    *,
+    phone_number: str | None = None,
+    telegram_username: str | None = None,
+    telegram_chat_id: str | None = None,
+    notification_email: str | None = None,
+    monthly_budget: float | None = None,
+) -> None:
     """Ensure the authenticated user exists in `user_profiles` and store in session."""
     with session_scope() as session:
         profile = get_or_create_user_profile(
@@ -841,144 +850,223 @@ def _sync_and_store_user(user: AuthUser) -> None:
             user_id=user.id,
             email=user.email,
             display_name=user.display_name,
+            phone_number=phone_number,
+            telegram_username=telegram_username,
+            telegram_chat_id=telegram_chat_id,
+            notification_email=notification_email,
+            monthly_budget=monthly_budget,
         )
-        # Keep profile's display_name if present
         if profile.display_name and not user.display_name:
             user = user.model_copy(update={"display_name": profile.display_name})
     st.session_state["auth_user"] = user
 
 
-def _render_sidebar_auth() -> AuthUser | None:
-    """Render compact multi-user authentication panel at the top of the sidebar."""
-    user = _get_current_user()
+def _load_user_profile(auth_user: AuthUser | None) -> UserProfile | None:
+    """Fetch the full UserProfile row for the signed-in user."""
+    if auth_user is None:
+        return None
+    try:
+        with session_scope() as session:
+            profile = get_or_create_user_profile(
+                session,
+                user_id=auth_user.id,
+                email=auth_user.email,
+                display_name=auth_user.display_name,
+            )
+            session.expunge(profile)
+            return profile
+    except Exception:
+        return None
+
+
+def render_auth_gate() -> None:
+    """Render a minimalist, centered mandatory Login / Register screen."""
     settings = get_settings()
     is_supabase = SupabaseAuthClient.is_supabase_configured(settings)
+    logo_uri = _get_logo_data_uri()
 
-    if user is not None:
-        mode_badge = (
-            '<span class="mrm-badge mrm-badge-violet">🔐 Supabase</span>'
-            if user.mode == "supabase"
-            else '<span class="mrm-badge mrm-badge-teal">💻 Cuenta Local</span>'
-        )
-        display_label = user.display_name or user.email.split("@")[0]
-        st.markdown(
-            f"""
-            <div class="mrm-user-box">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; flex-wrap:wrap;">
-                    <strong>👤 {_escape(display_label)}</strong>
-                    {mode_badge}
+    st.markdown("<div style='height: 2.2rem;'></div>", unsafe_allow_html=True)
+    _, center_col, _ = st.columns([1.15, 1.7, 1.15])
+
+    with center_col:
+        if logo_uri:
+            st.markdown(
+                f"""
+                <div style="text-align:center; margin-bottom:1.25rem;">
+                    <img src="{logo_uri}" width="64" height="64" alt="MyRentMonitor Madrid" style="margin-bottom:0.5rem;" />
+                    <h1 class="mrm-brand-title" style="font-size:1.95rem; text-align:center;">MyRentMonitor Madrid</h1>
+                    <p style="opacity:0.76; font-size:0.93rem; margin-top:0.25rem;">
+                        Inicia sesión o crea tu cuenta para acceder a oportunidades, alertas y guardados.
+                    </p>
                 </div>
-                <div style="font-size:0.78rem; opacity:0.8; margin-top:0.15rem; word-break:break-all;">
-                    {_escape(user.email)}
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        if st.button("🚪 Cerrar sesión", use_container_width=True, key="sidebar_logout_btn"):
-            st.session_state.pop("auth_user", None)
-            st.rerun()
-        return user
-
-    with st.expander("👤 Cuenta de usuario", expanded=True):
-        if is_supabase:
-            st.caption("Autenticación conectada con Supabase Auth.")
-            tab_in, tab_up = st.tabs(["Iniciar sesión", "Crear cuenta"])
-
-            with tab_in:
-                with st.form("supabase_signin_form"):
-                    email_in = st.text_input("Email", placeholder="tu@email.com", key="sb_in_email")
-                    pass_in = st.text_input("Contraseña", type="password", key="sb_in_pass")
-                    submitted_in = st.form_submit_button("Entrar", type="primary", use_container_width=True)
-                if submitted_in:
-                    if not email_in.strip() or not pass_in:
-                        st.error("Introduce email y contraseña.")
-                    else:
-                        auth_user, err = SupabaseAuthClient.sign_in(email_in, pass_in, settings)
-                        if err or auth_user is None:
-                            st.error(err or "No se pudo iniciar sesión.")
-                        else:
-                            try:
-                                _sync_and_store_user(auth_user)
-                                st.rerun()
-                            except Exception as exc:
-                                st.error(f"Error al sincronizar perfil: {exc}")
-
-            with tab_up:
-                with st.form("supabase_signup_form"):
-                    name_up = st.text_input("Nombre", placeholder="Tu nombre", key="sb_up_name")
-                    email_up = st.text_input("Email", placeholder="tu@email.com", key="sb_up_email")
-                    pass_up = st.text_input(
-                        "Contraseña",
-                        type="password",
-                        help="Mínimo 6 caracteres.",
-                        key="sb_up_pass",
-                    )
-                    submitted_up = st.form_submit_button("Crear cuenta", type="primary", use_container_width=True)
-                if submitted_up:
-                    if not email_up.strip() or len(pass_up) < 6:
-                        st.error("Introduce un email válido y contraseña de al menos 6 caracteres.")
-                    else:
-                        auth_user, err = SupabaseAuthClient.sign_up(
-                            email_up, pass_up, name_up or None, settings
-                        )
-                        if err or auth_user is None:
-                            st.error(err or "No se pudo crear la cuenta.")
-                        else:
-                            try:
-                                _sync_and_store_user(auth_user)
-                                if not auth_user.access_token:
-                                    st.info("Cuenta creada. Revisa tu email si Supabase requiere confirmación.")
-                                st.rerun()
-                            except Exception as exc:
-                                st.error(f"Error al guardar perfil: {exc}")
+                """,
+                unsafe_allow_html=True,
+            )
         else:
-            st.caption("Modo local (sin claves Supabase). Tu email identifica tus alertas.")
+            st.markdown("### 🏠 MyRentMonitor Madrid")
+            st.caption("Inicia sesión o crea tu cuenta para continuar.")
+
+        with st.container(border=True):
             tab_in, tab_up = st.tabs(["Iniciar sesión", "Crear cuenta"])
 
             with tab_in:
-                with st.form("local_signin_form"):
-                    loc_email = st.text_input("Email", placeholder="usuario@ejemplo.com", key="loc_in_email")
-                    loc_name = st.text_input("Nombre (opcional)", placeholder="Ana", key="loc_in_name")
-                    submitted_loc = st.form_submit_button("Entrar", type="primary", use_container_width=True)
-                if submitted_loc:
-                    if not loc_email.strip() or "@" not in loc_email:
-                        st.error("Introduce un email válido.")
+                with st.form("auth_gate_signin_form"):
+                    email_in = st.text_input(
+                        "Correo electrónico",
+                        placeholder="tu@email.com",
+                        key="gate_in_email",
+                    )
+                    pass_in = (
+                        st.text_input(
+                            "Contraseña",
+                            type="password",
+                            key="gate_in_pass",
+                        )
+                        if is_supabase
+                        else ""
+                    )
+                    submitted_in = st.form_submit_button(
+                        "Entrar",
+                        type="primary",
+                        use_container_width=True,
+                    )
+
+                if submitted_in:
+                    if not email_in.strip() or "@" not in email_in:
+                        st.error("Introduce un correo electrónico válido.")
+                    elif is_supabase:
+                        if not pass_in:
+                            st.error("Introduce tu contraseña.")
+                        else:
+                            auth_user, err = SupabaseAuthClient.sign_in(
+                                email_in, pass_in, settings
+                            )
+                            if err or auth_user is None:
+                                st.error(err or "No se pudo iniciar sesión.")
+                            else:
+                                _sync_and_store_user(auth_user)
+                                st.rerun()
                     else:
-                        try:
-                            auth_user = SupabaseAuthClient.local_sign_in(loc_email, loc_name or None)
-                            _sync_and_store_user(auth_user)
-                            st.rerun()
-                        except Exception as exc:
-                            st.error(f"No se pudo iniciar sesión local: {exc}")
+                        auth_user = SupabaseAuthClient.local_sign_in(email_in, None)
+                        _sync_and_store_user(auth_user)
+                        st.rerun()
 
             with tab_up:
-                with st.form("local_signup_form"):
-                    reg_name = st.text_input("Nombre", placeholder="Carlos", key="loc_up_name")
-                    reg_email = st.text_input("Email", placeholder="carlos@ejemplo.com", key="loc_up_email")
-                    submitted_reg = st.form_submit_button("Crear cuenta local", type="primary", use_container_width=True)
-                if submitted_reg:
-                    if not reg_email.strip() or "@" not in reg_email:
-                        st.error("Introduce un email válido.")
-                    else:
-                        try:
-                            auth_user = SupabaseAuthClient.local_sign_in(reg_email, reg_name or None)
-                            _sync_and_store_user(auth_user)
-                            st.rerun()
-                        except Exception as exc:
-                            st.error(f"No se pudo crear la cuenta local: {exc}")
+                with st.form("auth_gate_signup_form"):
+                    reg_name = st.text_input(
+                        "Nombre",
+                        placeholder="Tu nombre",
+                        key="gate_up_name",
+                    )
+                    reg_email = st.text_input(
+                        "Correo electrónico *",
+                        placeholder="tu@email.com",
+                        help="Se usará para acceder y recibir alertas. No podrá cambiarse más adelante.",
+                        key="gate_up_email",
+                    )
+                    reg_pass = (
+                        st.text_input(
+                            "Contraseña *",
+                            type="password",
+                            help="Mínimo 6 caracteres.",
+                            key="gate_up_pass",
+                        )
+                        if is_supabase
+                        else ""
+                    )
 
-            if st.button("⚡ Entrar como Demo", use_container_width=True, key="local_demo_login_btn"):
-                try:
+                    col_p, col_tg = st.columns(2)
+                    with col_p:
+                        reg_phone = st.text_input(
+                            "Número de teléfono / Telegram",
+                            placeholder="+34 600 123 456",
+                            key="gate_up_phone",
+                        )
+                    with col_tg:
+                        reg_tg_user = st.text_input(
+                            "Usuario de Telegram",
+                            placeholder="@tu_usuario",
+                            key="gate_up_tg_user",
+                        )
+
+                    col_cid, col_bud = st.columns(2)
+                    with col_cid:
+                        reg_tg_chat = st.text_input(
+                            "Telegram Chat ID (opcional)",
+                            placeholder="Ej: 123456789",
+                            help="Puedes obtenerlo escribiendo a @userinfobot en Telegram.",
+                            key="gate_up_tg_chat",
+                        )
+                    with col_bud:
+                        reg_budget = st.number_input(
+                            "Presupuesto mensual (€/mes)",
+                            min_value=0,
+                            max_value=10000,
+                            value=900,
+                            step=50,
+                            help="0 = sin presupuesto fijado. Se usa para destacar oportunidades acordes a tu presupuesto.",
+                            key="gate_up_budget",
+                        )
+
+                    submitted_up = st.form_submit_button(
+                        "Crear cuenta",
+                        type="primary",
+                        use_container_width=True,
+                    )
+
+                if submitted_up:
+                    if not reg_email.strip() or "@" not in reg_email:
+                        st.error("Introduce un correo electrónico válido.")
+                    elif is_supabase and len(reg_pass) < 6:
+                        st.error("La contraseña debe tener al menos 6 caracteres.")
+                    else:
+                        budget_val = float(reg_budget) if reg_budget > 0 else None
+                        if is_supabase:
+                            auth_user, err = SupabaseAuthClient.sign_up(
+                                reg_email, reg_pass, reg_name or None, settings
+                            )
+                            if err or auth_user is None:
+                                st.error(err or "No se pudo crear la cuenta.")
+                            else:
+                                _sync_and_store_user(
+                                    auth_user,
+                                    phone_number=reg_phone or None,
+                                    telegram_username=reg_tg_user or None,
+                                    telegram_chat_id=reg_tg_chat or None,
+                                    notification_email=reg_email,
+                                    monthly_budget=budget_val,
+                                )
+                                if not auth_user.access_token:
+                                    st.info(
+                                        "Cuenta creada. Revisa tu correo si Supabase requiere confirmación."
+                                    )
+                                st.rerun()
+                        else:
+                            auth_user = SupabaseAuthClient.local_sign_in(
+                                reg_email, reg_name or None
+                            )
+                            _sync_and_store_user(
+                                auth_user,
+                                phone_number=reg_phone or None,
+                                telegram_username=reg_tg_user or None,
+                                telegram_chat_id=reg_tg_chat or None,
+                                notification_email=reg_email,
+                                monthly_budget=budget_val,
+                            )
+                            st.rerun()
+
+            if not is_supabase:
+                st.divider()
+                if st.button(
+                    "⚡ Entrar con cuenta Demo",
+                    use_container_width=True,
+                    key="gate_demo_btn",
+                ):
                     demo_user = SupabaseAuthClient.local_sign_in(
                         "demo@myrentmonitor.local", "Usuario Demo"
                     )
-                    _sync_and_store_user(demo_user)
+                    _sync_and_store_user(demo_user, monthly_budget=900.0)
                     st.rerun()
-                except Exception as exc:
-                    st.error(f"No se pudo iniciar la sesión demo: {exc}")
-
-    return None
 
 
 # -----------------------------------------------------------------------------
@@ -989,8 +1077,15 @@ def _render_sidebar_auth() -> AuthUser | None:
 def render_sidebar(
     listings_df: pd.DataFrame,
     backend_label: str,
-) -> tuple[pd.DataFrame, dict[str, Any], AuthUser | None]:
-    """Render sidebar auth + status + global filters and return filtered DataFrame."""
+    user_profile: UserProfile | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Render sidebar status + global filters and return filtered DataFrame."""
+    user_budget = (
+        float(user_profile.monthly_budget)
+        if user_profile is not None and user_profile.monthly_budget
+        else None
+    )
+
     with st.sidebar:
         logo_uri = _get_logo_data_uri()
         if logo_uri:
@@ -1009,8 +1104,6 @@ def render_sidebar(
         else:
             st.markdown("## 🏠 MyRentMonitor")
             st.caption("Monitor de alquileres · Madrid y alrededores")
-
-        auth_user = _render_sidebar_auth()
 
         total_count = len(listings_df)
         active_count = (
@@ -1136,6 +1229,15 @@ def render_sidebar(
         only_active = st.checkbox("Solo anuncios activos", value=True)
 
         st.divider()
+        only_within_budget = False
+        if user_budget is not None:
+            only_within_budget = st.toggle(
+                f"💸 Solo dentro de mi presupuesto (≤ {int(round(user_budget))} €)",
+                value=False,
+                key="sidebar_only_budget",
+                help="Usa el presupuesto configurado en tu pestaña Mi Cuenta.",
+            )
+
         show_gemini_analysis = st.toggle(
             "🤖 Mostrar Análisis Gemini en tarjetas",
             value=True,
@@ -1216,6 +1318,9 @@ def render_sidebar(
         if hide_seasonal:
             filtered = filtered[filtered["is_seasonal"] != True]  # noqa: E712
 
+        if only_within_budget and user_budget is not None:
+            filtered = filtered[filtered["price"] <= user_budget]
+
     # Map selected zone labels back to raw zone names for ZoneDailyStat filtering
     selected_raw_zones: list[str] = []
     if selected_zone_labels and len(listings_df) > 0:
@@ -1244,9 +1349,10 @@ def render_sidebar(
         "min_transit_score": min_transit_score,
         "hide_seasonal": hide_seasonal,
         "only_active": only_active,
+        "only_within_budget": only_within_budget,
         "show_gemini_analysis": show_gemini_analysis,
     }
-    return filtered, filters_meta, auth_user
+    return filtered, filters_meta
 
 
 # -----------------------------------------------------------------------------
@@ -1459,6 +1565,7 @@ def _render_opportunity_card(
     saved_map: dict[int, dict[str, str | None]] | None = None,
     key_prefix: str = "opps",
     show_gemini: bool = True,
+    monthly_budget: float | None = None,
 ) -> None:
     """Render a rich card for a single listing with photo strip and lightbox gallery."""
     title = _escape(row["title"])
@@ -1506,6 +1613,21 @@ def _render_opportunity_card(
 
     # Badges
     badges: list[str] = []
+    if monthly_budget is not None and monthly_budget > 0 and pd.notna(row["price"]):
+        diff = float(row["price"]) - float(monthly_budget)
+        if diff <= 0:
+            saved_amt = int(round(abs(diff)))
+            txt = (
+                f"💸 En tu presupuesto (-{saved_amt} €)"
+                if saved_amt > 0
+                else "💸 Justo en tu presupuesto"
+            )
+            badges.append(f'<span class="mrm-badge mrm-badge-green">{txt}</span>')
+        else:
+            over_amt = int(round(diff))
+            badges.append(
+                f'<span class="mrm-badge mrm-badge-red">💸 +{over_amt} € sobre presupuesto</span>'
+            )
     if row["source"] == "mock_madrid":
         badges.append('<span class="mrm-badge mrm-badge-amber">🧪 DEMO (simulado)</span>')
 
@@ -1700,6 +1822,7 @@ def render_tab_opportunities(
     auth_user: AuthUser | None = None,
     saved_map: dict[int, dict[str, str | None]] | None = None,
     show_gemini: bool = True,
+    monthly_budget: float | None = None,
 ) -> None:
     """Render Tab 1: KPI cards and ranked list of top opportunities."""
     if df.empty:
@@ -1714,12 +1837,24 @@ def render_tab_opportunities(
     top_opps = int((df["opportunity_score"].fillna(-1) >= 70).sum())
     recent_drops = int(df["has_price_drop"].sum())
 
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Anuncios activos", f"{active_count:,}".replace(",", "."))
-    c2.metric("Precio medio", _format_eur(avg_price))
-    c3.metric("€/m² medio", _format_ppsqm(avg_ppsqm))
-    c4.metric("Mejores oportunidades (≥70)", f"{top_opps:,}".replace(",", "."))
-    c5.metric("Bajadas recientes", f"{recent_drops:,}".replace(",", "."))
+    if monthly_budget is not None and monthly_budget > 0:
+        in_budget = int((df["price"] <= monthly_budget).sum())
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Anuncios activos", f"{active_count:,}".replace(",", "."))
+        c2.metric("Precio medio", _format_eur(avg_price))
+        c3.metric(
+            f"En presupuesto (≤{int(round(monthly_budget))} €)",
+            f"{in_budget:,}".replace(",", "."),
+        )
+        c4.metric("Mejores oportunidades (≥70)", f"{top_opps:,}".replace(",", "."))
+        c5.metric("Bajadas recientes", f"{recent_drops:,}".replace(",", "."))
+    else:
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Anuncios activos", f"{active_count:,}".replace(",", "."))
+        c2.metric("Precio medio", _format_eur(avg_price))
+        c3.metric("€/m² medio", _format_ppsqm(avg_ppsqm))
+        c4.metric("Mejores oportunidades (≥70)", f"{top_opps:,}".replace(",", "."))
+        c5.metric("Bajadas recientes", f"{recent_drops:,}".replace(",", "."))
 
     st.divider()
 
@@ -1835,6 +1970,7 @@ def render_tab_opportunities(
                 saved_map=saved_map,
                 key_prefix="opps",
                 show_gemini=show_gemini,
+                monthly_budget=monthly_budget,
             )
 
 
@@ -1848,6 +1984,7 @@ def render_tab_saved(
     auth_user: AuthUser | None,
     saved_map: dict[int, dict[str, str | None]],
     show_gemini: bool = True,
+    monthly_budget: float | None = None,
 ) -> None:
     """Render the per-user Favorites and Watch Later tab with personal notes."""
     st.subheader("⭐ Mis publicaciones guardadas")
@@ -1909,6 +2046,7 @@ def render_tab_saved(
             saved_map=saved_map,
             key_prefix="saved",
             show_gemini=show_gemini,
+            monthly_budget=monthly_budget,
         )
 
         # Personal note editor for this saved listing
@@ -2973,6 +3111,120 @@ def render_tab_alerts(
 
 
 # -----------------------------------------------------------------------------
+# Tab 6: 👤 Mi Cuenta
+# -----------------------------------------------------------------------------
+
+
+def render_tab_account(
+    auth_user: AuthUser,
+    user_profile: UserProfile | None,
+) -> None:
+    """Dedicated account management page: edit name, phone, Telegram, and budget (email locked)."""
+    st.subheader("👤 Mi Cuenta")
+    mode_label = (
+        "🔐 Autenticado con Supabase"
+        if auth_user.mode == "supabase"
+        else "💻 Cuenta Local"
+    )
+    st.caption(f"{mode_label} · Gestiona tus datos personales, notificaciones y presupuesto.")
+
+    current_name = (
+        (user_profile.display_name if user_profile else None)
+        or auth_user.display_name
+        or ""
+    )
+    current_phone = (user_profile.phone_number if user_profile else None) or ""
+    current_tg_user = (user_profile.telegram_username if user_profile else None) or ""
+    current_tg_chat = (user_profile.telegram_chat_id if user_profile else None) or ""
+    current_budget = (
+        int(round(user_profile.monthly_budget))
+        if user_profile and user_profile.monthly_budget
+        else 0
+    )
+
+    with st.container(border=True):
+        with st.form("account_settings_form"):
+            col_a, col_b = st.columns(2)
+            with col_a:
+                new_name = st.text_input(
+                    "Nombre",
+                    value=current_name,
+                    placeholder="Tu nombre",
+                )
+                new_phone = st.text_input(
+                    "Número de teléfono / Telegram",
+                    value=current_phone,
+                    placeholder="+34 600 123 456",
+                )
+                new_budget = st.number_input(
+                    "Presupuesto mensual máximo (€/mes)",
+                    min_value=0,
+                    max_value=10000,
+                    value=current_budget,
+                    step=50,
+                    help="0 = sin presupuesto límite. Destaca automáticamente en verde los pisos dentro de tu presupuesto y activa el filtro rápido en la barra lateral.",
+                )
+
+            with col_b:
+                st.text_input(
+                    "Correo electrónico (no editable)",
+                    value=auth_user.email,
+                    disabled=True,
+                    help="El correo identifica tu cuenta y no puede modificarse.",
+                )
+                new_tg_user = st.text_input(
+                    "Usuario de Telegram",
+                    value=f"@{current_tg_user}" if current_tg_user else "",
+                    placeholder="@tu_usuario",
+                )
+                new_tg_chat = st.text_input(
+                    "Telegram Chat ID",
+                    value=current_tg_chat,
+                    placeholder="Ej: 123456789",
+                    help="Necesario para recibir mensajes automáticos del bot (puedes obtenerlo con @userinfobot).",
+                )
+
+            submitted = st.form_submit_button(
+                "💾 Guardar cambios de mi cuenta",
+                type="primary",
+            )
+
+        if submitted:
+            budget_val = float(new_budget) if new_budget > 0 else None
+            try:
+                with session_scope() as session:
+                    get_or_create_user_profile(
+                        session,
+                        user_id=auth_user.id,
+                        email=auth_user.email,
+                        display_name=auth_user.display_name,
+                    )
+                    update_user_profile(
+                        session,
+                        auth_user.id,
+                        display_name=new_name,
+                        phone_number=new_phone,
+                        telegram_username=new_tg_user,
+                        telegram_chat_id=new_tg_chat,
+                        monthly_budget=budget_val,
+                    )
+                st.session_state["auth_user"] = auth_user.model_copy(
+                    update={"display_name": new_name.strip() or None}
+                )
+                st.toast("Cambios de cuenta guardados correctamente.", icon="✅")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"No se pudieron guardar los cambios: {exc}")
+
+    st.divider()
+    logout_col, _ = st.columns([1.4, 4.6])
+    with logout_col:
+        if st.button("🚪 Cerrar sesión", use_container_width=True, key="account_logout_btn"):
+            st.session_state.pop("auth_user", None)
+            st.rerun()
+
+
+# -----------------------------------------------------------------------------
 # Main Entrypoint
 # -----------------------------------------------------------------------------
 
@@ -2987,16 +3239,47 @@ def main() -> None:
     )
     inject_custom_css()
 
+    # Ensure DB schema is initialized before auth checks
     try:
-        listings_df, zone_stats_df, backend_label = load_dashboard_data()
+        init_db()
     except Exception as exc:
         st.error(f"Error al conectar con la base de datos: {exc}")
         return
 
-    filtered_df, filters_meta, auth_user = render_sidebar(listings_df, backend_label)
+    # Mandatory minimalist Login / Register gate before showing the dashboard
+    auth_user = _get_current_user()
+    if auth_user is None:
+        render_auth_gate()
+        return
+
+    try:
+        listings_df, zone_stats_df, backend_label = load_dashboard_data()
+    except Exception as exc:
+        st.error(f"Error al cargar datos del panel: {exc}")
+        return
+
+    user_profile = _load_user_profile(auth_user)
+    monthly_budget = (
+        float(user_profile.monthly_budget)
+        if user_profile is not None and user_profile.monthly_budget
+        else None
+    )
+
+    filtered_df, filters_meta = render_sidebar(listings_df, backend_label, user_profile)
 
     # Header with crisp SVG logo & bold gradient title
     logo_uri = _get_logo_data_uri()
+    greeting_name = (
+        (user_profile.display_name if user_profile else None)
+        or auth_user.display_name
+        or auth_user.email.split("@")[0]
+    )
+    budget_pill = (
+        f' · <span class="mrm-badge mrm-badge-green">💸 Presupuesto: {int(round(monthly_budget))} €/mes</span>'
+        if monthly_budget is not None
+        else ""
+    )
+
     if logo_uri:
         st.markdown(
             f"""
@@ -3004,8 +3287,8 @@ def main() -> None:
                 <img src="{logo_uri}" width="54" height="54" alt="MyRentMonitor Madrid"/>
                 <div>
                     <h1 class="mrm-brand-title">MyRentMonitor Madrid</h1>
-                    <div style="font-size:0.92rem; opacity:0.78;">
-                        Análisis inteligente del mercado de alquiler en Madrid y alrededores ·
+                    <div style="font-size:0.92rem; opacity:0.82;">
+                        Hola, <strong>{_escape(greeting_name)}</strong>{budget_pill} ·
                         Conectividad Metro/Cercanías/Bus + Evaluación IA
                     </div>
                 </div>
@@ -3016,8 +3299,7 @@ def main() -> None:
     else:
         st.title("🏠 MyRentMonitor Madrid")
         st.caption(
-            "Análisis inteligente del mercado de alquiler en Madrid y alrededores · "
-            "Conectividad Metro/Cercanías/Bus + Evaluación IA"
+            f"Hola, {greeting_name} · Análisis inteligente del mercado de alquiler en Madrid y alrededores"
         )
 
     if listings_df.empty:
@@ -3037,7 +3319,7 @@ def main() -> None:
     saved_count = len(saved_map)
     saved_tab_label = f"⭐ Guardados ({saved_count})" if saved_count > 0 else "⭐ Guardados"
 
-    tab_opps, tab_saved, tab_trends, tab_map, tab_drops, tab_alerts = st.tabs(
+    tab_opps, tab_saved, tab_trends, tab_map, tab_drops, tab_alerts, tab_account = st.tabs(
         [
             "🔥 Oportunidades",
             saved_tab_label,
@@ -3045,6 +3327,7 @@ def main() -> None:
             "🚇 Mapa y Conectividad",
             "📉 Historial de Bajadas",
             "⚙️ Mis Alertas",
+            "👤 Mi Cuenta",
         ]
     )
 
@@ -3056,6 +3339,7 @@ def main() -> None:
             auth_user=auth_user,
             saved_map=saved_map,
             show_gemini=show_gemini,
+            monthly_budget=monthly_budget,
         )
 
     with tab_saved:
@@ -3064,6 +3348,7 @@ def main() -> None:
             auth_user=auth_user,
             saved_map=saved_map,
             show_gemini=show_gemini,
+            monthly_budget=monthly_budget,
         )
 
     with tab_trends:
@@ -3077,6 +3362,9 @@ def main() -> None:
 
     with tab_alerts:
         render_tab_alerts(auth_user, listings_df)
+
+    with tab_account:
+        render_tab_account(auth_user, user_profile)
 
 
 if __name__ == "__main__":

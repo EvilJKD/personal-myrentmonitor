@@ -94,6 +94,11 @@ _MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "sent_alerts": [
         ("user_id", "VARCHAR(64)"),
     ],
+    "user_profiles": [
+        ("phone_number", "VARCHAR(40)"),
+        ("telegram_username", "VARCHAR(80)"),
+        ("monthly_budget", "FLOAT"),
+    ],
 }
 
 
@@ -272,6 +277,11 @@ def get_or_create_user_profile(
     user_id: str,
     email: str,
     display_name: str | None = None,
+    phone_number: str | None = None,
+    telegram_username: str | None = None,
+    telegram_chat_id: str | None = None,
+    notification_email: str | None = None,
+    monthly_budget: float | None = None,
 ) -> UserProfile:
     """Fetch an existing UserProfile by ID or email, creating one if absent."""
     normalized_email = email.strip().lower()
@@ -282,17 +292,96 @@ def get_or_create_user_profile(
         )
 
     if profile is not None:
+        changed = False
         if display_name and not profile.display_name:
             profile.display_name = display_name.strip()
+            changed = True
+        if phone_number and not profile.phone_number:
+            profile.phone_number = phone_number.strip()
+            changed = True
+        if telegram_username and not profile.telegram_username:
+            profile.telegram_username = telegram_username.strip().lstrip("@")
+            changed = True
+        if telegram_chat_id and not profile.telegram_chat_id:
+            profile.telegram_chat_id = telegram_chat_id.strip()
+            changed = True
+        if notification_email and not profile.notification_email:
+            profile.notification_email = notification_email.strip().lower()
+            changed = True
+        if monthly_budget is not None and profile.monthly_budget is None:
+            profile.monthly_budget = float(monthly_budget) if monthly_budget > 0 else None
+            changed = True
+        if changed:
             session.flush()
         return profile
 
     profile = UserProfile(
         id=user_id,
         email=normalized_email,
-        display_name=display_name.strip() if display_name else None,
+        display_name=display_name.strip() if display_name and display_name.strip() else None,
+        phone_number=phone_number.strip() if phone_number and phone_number.strip() else None,
+        telegram_username=(
+            telegram_username.strip().lstrip("@")
+            if telegram_username and telegram_username.strip()
+            else None
+        ),
+        telegram_chat_id=(
+            telegram_chat_id.strip()
+            if telegram_chat_id and telegram_chat_id.strip()
+            else None
+        ),
+        notification_email=(
+            notification_email.strip().lower()
+            if notification_email and notification_email.strip()
+            else normalized_email
+        ),
+        monthly_budget=(
+            float(monthly_budget)
+            if monthly_budget is not None and monthly_budget > 0
+            else None
+        ),
     )
     session.add(profile)
+    session.flush()
+    return profile
+
+
+def update_user_profile(
+    session: Session,
+    user_id: str,
+    *,
+    display_name: str | None = None,
+    phone_number: str | None = None,
+    telegram_username: str | None = None,
+    telegram_chat_id: str | None = None,
+    monthly_budget: float | None = None,
+) -> UserProfile | None:
+    """Update editable account fields for a user. Email is intentionally immutable."""
+    profile = session.get(UserProfile, user_id)
+    if profile is None:
+        return None
+
+    profile.display_name = (
+        display_name.strip() if display_name and display_name.strip() else None
+    )
+    profile.phone_number = (
+        phone_number.strip() if phone_number and phone_number.strip() else None
+    )
+    profile.telegram_username = (
+        telegram_username.strip().lstrip("@")
+        if telegram_username and telegram_username.strip()
+        else None
+    )
+    profile.telegram_chat_id = (
+        telegram_chat_id.strip()
+        if telegram_chat_id and telegram_chat_id.strip()
+        else None
+    )
+    profile.monthly_budget = (
+        float(monthly_budget)
+        if monthly_budget is not None and monthly_budget > 0
+        else None
+    )
     session.flush()
     return profile
 

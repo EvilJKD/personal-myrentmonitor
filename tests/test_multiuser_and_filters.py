@@ -689,3 +689,48 @@ def test_saved_listings_toggle_notes_and_user_isolation(
     # Invalid list_type raises ValueError
     with pytest.raises(ValueError, match="Invalid list_type"):
         toggle_saved_listing(db_session, user_a.id, listing.id, "archived")
+
+
+# -----------------------------------------------------------------------------
+# 8. UserProfile account fields, update_user_profile & immutable email
+# -----------------------------------------------------------------------------
+
+
+def test_user_profile_signup_fields_and_update_keeps_email_immutable(
+    db_session: Session,
+) -> None:
+    from myrentmonitor.db import update_user_profile
+
+    profile = get_or_create_user_profile(
+        db_session,
+        user_id="acct-user-1",
+        email="Laura@Madrid.Test",
+        display_name="Laura",
+        phone_number="+34 600 111 222",
+        telegram_username="@laura_mad",
+        telegram_chat_id="987654",
+        monthly_budget=950.0,
+    )
+    assert profile.email == "laura@madrid.test"
+    assert profile.display_name == "Laura"
+    assert profile.phone_number == "+34 600 111 222"
+    assert profile.telegram_username == "laura_mad"
+    assert profile.telegram_chat_id == "987654"
+    assert profile.monthly_budget == 950.0
+
+    updated = update_user_profile(
+        db_session,
+        profile.id,
+        display_name="Laura García",
+        phone_number="+34 611 999 888",
+        telegram_username="@laura_g",
+        telegram_chat_id="123456",
+        monthly_budget=1100.0,
+    )
+    assert updated is not None
+    assert updated.email == "laura@madrid.test"  # Email remains immutable
+    assert updated.display_name == "Laura García"
+    assert updated.phone_number == "+34 611 999 888"
+    assert updated.telegram_username == "laura_g"
+    assert updated.telegram_chat_id == "123456"
+    assert updated.monthly_budget == 1100.0

@@ -227,8 +227,11 @@ class UserProfile(Base):
         String(255), nullable=False, unique=True, index=True
     )
     display_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    phone_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    telegram_username: Mapped[str | None] = mapped_column(String(80), nullable=True)
     telegram_chat_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     notification_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    monthly_budget: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )

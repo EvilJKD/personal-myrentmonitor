@@ -128,8 +128,11 @@ CREATE TABLE IF NOT EXISTS public.user_profiles (
     id VARCHAR(64) PRIMARY KEY,
     email VARCHAR(255) NOT NULL UNIQUE,
     display_name VARCHAR(120),
+    phone_number VARCHAR(40),
+    telegram_username VARCHAR(80),
     telegram_chat_id VARCHAR(64),
     notification_email VARCHAR(255),
+    monthly_budget DOUBLE PRECISION,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
