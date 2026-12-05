@@ -1,0 +1,319 @@
+"""Database engine, session management, initialization, and listing upsert."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+import json
+from pathlib import Path
+
+from sqlalchemy import Engine, create_engine, event, inspect, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session, sessionmaker
+
+from myrentmonitor.config import get_settings
+from myrentmonitor.models import (
+    Base,
+    Listing,
+    PriceHistory,
+    RawListing,
+    UserProfile,
+    UserSearchAlert,
+    compute_fingerprint,
+    utcnow,
+)
+
+
+def normalize_database_url(database_url: str) -> str:
+    """Normalize PostgreSQL URLs to use the psycopg v3 SQLAlchemy driver."""
+    if database_url.startswith("postgres://"):
+        return "postgresql+psycopg://" + database_url[len("postgres://") :]
+    if database_url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + database_url[len("postgresql://") :]
+    return database_url
+
+
+def get_engine(database_url: str | None = None) -> Engine:
+    """Create a SQLAlchemy Engine for PostgreSQL or SQLite."""
+    raw_url = database_url or get_settings().database_url
+    url_str = normalize_database_url(raw_url)
+    parsed = make_url(url_str)
+
+    if parsed.get_backend_name() == "sqlite":
+        db_path = parsed.database
+        if db_path and db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        engine = create_engine(
+            url_str,
+            connect_args={"check_same_thread": False},
+            future=True,
+        )
+
+        @event.listens_for(engine, "connect")
+        def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        return engine
+
+    return create_engine(url_str, pool_pre_ping=True, future=True)
+
+
+def get_session_factory(engine: Engine) -> sessionmaker[Session]:
+    """Return a configured SQLAlchemy session factory bound to `engine`."""
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+@contextmanager
+def session_scope(database_url: str | None = None) -> Iterator[Session]:
+    """Provide a transactional database session scope."""
+    engine = get_engine(database_url)
+    session_factory = get_session_factory(engine)
+    session = session_factory()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+        engine.dispose()
+
+
+_MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "listings": [
+        ("image_urls_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("is_shared", "BOOLEAN"),
+        ("max_roommates", "INTEGER"),
+        ("has_private_bathroom", "BOOLEAN"),
+        ("has_terrace", "BOOLEAN"),
+    ],
+    "sent_alerts": [
+        ("user_id", "VARCHAR(64)"),
+    ],
+}
+
+
+def _ensure_columns(engine: Engine) -> None:
+    """Idempotently add any missing v2 columns to existing tables."""
+    inspector = inspect(engine)
+    statements: list[str] = []
+
+    for table_name, columns in _MIGRATION_COLUMNS.items():
+        if not inspector.has_table(table_name):
+            continue
+        existing_cols = {col["name"] for col in inspector.get_columns(table_name)}
+        for col_name, col_ddl in columns:
+            if col_name not in existing_cols:
+                statements.append(
+                    f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}"
+                )
+                if table_name == "sent_alerts" and col_name == "user_id":
+                    statements.append(
+                        "CREATE INDEX IF NOT EXISTS ix_sent_alerts_user_id "
+                        "ON sent_alerts (user_id)"
+                    )
+
+    if statements:
+        with engine.begin() as conn:
+            for stmt in statements:
+                conn.execute(text(stmt))
+
+
+def init_db(database_url: str | None = None) -> Engine:
+    """Create all database tables and apply idempotent column migrations."""
+    engine = get_engine(database_url)
+    Base.metadata.create_all(engine)
+    _ensure_columns(engine)
+    return engine
+
+
+def _calc_price_per_sqm(price: float, size_sqm: float | None) -> float | None:
+    if size_sqm is not None and size_sqm > 0:
+        return round(price / size_sqm, 2)
+    return None
+
+
+def upsert_listing(
+    session: Session, raw: RawListing
+) -> tuple[Listing, bool, float | None]:
+    """Insert or update a listing and record price history on creation or price change.
+
+    Returns:
+        (listing, is_new, price_drop_pct) where `price_drop_pct` is a positive
+        percentage (e.g. `8.5` for an 8.5% drop) if the price decreased, else `None`.
+    """
+    now = utcnow()
+    fingerprint = compute_fingerprint(raw)
+    price_per_sqm = _calc_price_per_sqm(raw.price, raw.size_sqm)
+
+    existing = session.scalar(
+        select(Listing).where(Listing.fingerprint == fingerprint)
+    )
+    if existing is None:
+        existing = session.scalar(
+            select(Listing).where(
+                Listing.source == raw.source,
+                Listing.external_id == raw.external_id,
+            )
+        )
+
+    if existing is None:
+        listing = Listing(
+            external_id=raw.external_id,
+            source=raw.source,
+            fingerprint=fingerprint,
+            url=raw.url,
+            title=raw.title,
+            description=raw.description,
+            property_type=raw.property_type,
+            zone=raw.zone,
+            municipality=raw.municipality,
+            address=raw.address,
+            latitude=raw.latitude,
+            longitude=raw.longitude,
+            price=raw.price,
+            size_sqm=raw.size_sqm,
+            price_per_sqm=price_per_sqm,
+            rooms=raw.rooms,
+            bathrooms=raw.bathrooms,
+            floor=raw.floor,
+            has_elevator=raw.has_elevator,
+            is_furnished=raw.is_furnished,
+            image_urls_json=json.dumps(raw.image_urls),
+            is_shared=raw.is_shared,
+            max_roommates=raw.max_roommates,
+            has_private_bathroom=raw.has_private_bathroom,
+            has_terrace=raw.has_terrace,
+            is_active=True,
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+        session.add(listing)
+        session.flush()
+
+        session.add(
+            PriceHistory(
+                listing_id=listing.id,
+                price=raw.price,
+                price_per_sqm=price_per_sqm,
+                recorded_at=now,
+            )
+        )
+        session.flush()
+        return listing, True, None
+
+    old_price = existing.price
+    price_drop_pct: float | None = None
+    effective_size = raw.size_sqm if raw.size_sqm is not None else existing.size_sqm
+    effective_ppsqm = _calc_price_per_sqm(raw.price, effective_size)
+
+    if abs(raw.price - old_price) > 1e-6:
+        if raw.price < old_price and old_price > 0:
+            price_drop_pct = round(((old_price - raw.price) / old_price) * 100.0, 2)
+        existing.price = raw.price
+        session.add(
+            PriceHistory(
+                listing_id=existing.id,
+                price=raw.price,
+                price_per_sqm=effective_ppsqm,
+                recorded_at=now,
+            )
+        )
+
+    existing.url = raw.url
+    existing.title = raw.title
+    if raw.description:
+        existing.description = raw.description
+    existing.property_type = raw.property_type
+    existing.zone = raw.zone
+    existing.municipality = raw.municipality
+    if raw.address is not None:
+        existing.address = raw.address
+    if raw.latitude is not None:
+        existing.latitude = raw.latitude
+    if raw.longitude is not None:
+        existing.longitude = raw.longitude
+    if raw.size_sqm is not None:
+        existing.size_sqm = raw.size_sqm
+    existing.price_per_sqm = effective_ppsqm
+    if raw.rooms is not None:
+        existing.rooms = raw.rooms
+    if raw.bathrooms is not None:
+        existing.bathrooms = raw.bathrooms
+    if raw.floor is not None:
+        existing.floor = raw.floor
+    if raw.has_elevator is not None:
+        existing.has_elevator = raw.has_elevator
+    if raw.is_furnished is not None:
+        existing.is_furnished = raw.is_furnished
+    if raw.image_urls:
+        existing.image_urls_json = json.dumps(raw.image_urls)
+    if raw.is_shared is not None:
+        existing.is_shared = raw.is_shared
+    if raw.max_roommates is not None:
+        existing.max_roommates = raw.max_roommates
+    if raw.has_private_bathroom is not None:
+        existing.has_private_bathroom = raw.has_private_bathroom
+    if raw.has_terrace is not None:
+        existing.has_terrace = raw.has_terrace
+    existing.is_active = True
+    existing.last_seen_at = now
+
+    session.flush()
+    return existing, False, price_drop_pct
+
+
+def get_or_create_user_profile(
+    session: Session,
+    user_id: str,
+    email: str,
+    display_name: str | None = None,
+) -> UserProfile:
+    """Fetch an existing UserProfile by ID or email, creating one if absent."""
+    normalized_email = email.strip().lower()
+    profile = session.get(UserProfile, user_id)
+    if profile is None:
+        profile = session.scalar(
+            select(UserProfile).where(UserProfile.email == normalized_email)
+        )
+
+    if profile is not None:
+        if display_name and not profile.display_name:
+            profile.display_name = display_name.strip()
+            session.flush()
+        return profile
+
+    profile = UserProfile(
+        id=user_id,
+        email=normalized_email,
+        display_name=display_name.strip() if display_name else None,
+    )
+    session.add(profile)
+    session.flush()
+    return profile
+
+
+def list_user_alerts(session: Session, user_id: str) -> list[UserSearchAlert]:
+    """Return all search alerts belonging to a user, newest first."""
+    stmt = (
+        select(UserSearchAlert)
+        .where(UserSearchAlert.user_id == user_id)
+        .order_by(UserSearchAlert.created_at.desc(), UserSearchAlert.id.desc())
+    )
+    return list(session.scalars(stmt).all())
+
+
+def list_all_enabled_user_alerts(
+    session: Session,
+) -> list[tuple[UserSearchAlert, UserProfile]]:
+    """Return all enabled user alerts paired with their owning UserProfile."""
+    stmt = (
+        select(UserSearchAlert, UserProfile)
+        .join(UserProfile, UserSearchAlert.user_id == UserProfile.id)
+        .where(UserSearchAlert.enabled.is_(True))
+        .order_by(UserSearchAlert.id.asc())
+    )
+    return [(alert, profile) for alert, profile in session.execute(stmt).all()]

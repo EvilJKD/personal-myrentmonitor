@@ -1,0 +1,31 @@
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: myrentmonitor-dashboard
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+    restart: unless-stopped
+
+  monitor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: myrentmonitor-worker
+    profiles:
+      - monitor
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "while true; do myrentmonitor run; echo '[monitor] Sleeping 3 hours...'; sleep 10800; done"
+    restart: unless-stopped

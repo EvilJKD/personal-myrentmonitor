@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="MyRentMonitor Madrid">
+  <defs>
+    <!-- Vibrant badge gradient: deep indigo -> electric violet -> coral/rose -->
+    <linearGradient id="mrm-bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="52%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#f43f5e"/>
+    </linearGradient>
+
+    <!-- Soft inner glow for radar pulse -->
+    <radialGradient id="mrm-pulse-glow" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="70%" stop-color="#a5b4fc" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#1e1b4b" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Pin accent gradient -->
+    <linearGradient id="mrm-pin-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fda4af"/>
+      <stop offset="55%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#be123c"/>
+    </linearGradient>
+
+    <!-- Building highlight gradient -->
+    <linearGradient id="mrm-bldg-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e0e7ff"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded squircle badge -->
+  <rect x="4" y="4" width="112" height="112" rx="28" fill="url(#mrm-bg-grad)"/>
+  <rect x="5.5" y="5.5" width="109" height="109" rx="26.5" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.5"/>
+
+  <!-- Subtle radial glow -->
+  <circle cx="60" cy="56" r="46" fill="url(#mrm-pulse-glow)"/>
+
+  <!-- Radar / pulse signal rings -->
+  <circle cx="60" cy="58" r="41" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.4" stroke-dasharray="6 5"/>
+  <circle cx="60" cy="58" r="31" fill="none" stroke="#ffffff" stroke-opacity="0.30" stroke-width="1.6"/>
+  <!-- Radar sweep arc -->
+  <path d="M 88 45 A 31 31 0 0 1 83 79" fill="none" stroke="#fda4af" stroke-width="2.6" stroke-linecap="round" stroke-opacity="0.9"/>
+  <circle cx="88" cy="45" r="2.8" fill="#ffffff"/>
+
+  <!-- Stylized Madrid skyline silhouette (Metropolis-inspired domed tower + apartments) -->
+  <g fill="url(#mrm-bldg-grad)">
+    <!-- Left apartment block -->
+    <rect x="26" y="64" width="18" height="28" rx="2.5" opacity="0.92"/>
+    <!-- Left windows -->
+    <rect x="30" y="69" width="3.5" height="4" rx="0.8" fill="#4338ca"/>
+    <rect x="36.5" y="69" width="3.5" height="4" rx="0.8" fill="#4338ca"/>
+    <rect x="30" y="76" width="3.5" height="4" rx="0.8" fill="#4338ca"/>
+    <rect x="36.5" y="76" width="3.5" height="4" rx="0.8" fill="#4338ca"/>
+    <rect x="30" y="83" width="3.5" height="4" rx="0.8" fill="#4338ca"/>
+    <rect x="36.5" y="83" width="3.5" height="4" rx="0.8" fill="#4338ca"/>
+
+    <!-- Center iconic Madrid domed building -->
+    <path d="M 48 56 Q 60 44 72 56 Z"/>
+    <rect x="58.6" y="42" width="2.8" height="7" rx="1.2"/>
+    <circle cx="60" cy="41.2" r="2.2"/>
+    <rect x="47" y="56" width="26" height="36" rx="2.5"/>
+    <!-- Center windows -->
+    <rect x="51.5" y="61" width="4" height="5" rx="1" fill="#4f46e5"/>
+    <rect x="58" y="61" width="4" height="5" rx="1" fill="#4f46e5"/>
+    <rect x="64.5" y="61" width="4" height="5" rx="1" fill="#4f46e5"/>
+    <rect x="51.5" y="69" width="4" height="5" rx="1" fill="#4f46e5"/>
+    <rect x="58" y="69" width="4" height="5" rx="1" fill="#4f46e5"/>
+    <rect x="64.5" y="69" width="4" height="5" rx="1" fill="#4f46e5"/>
+    <!-- Arched entrance -->
+    <path d="M 55.5 92 L 55.5 82.5 A 4.5 4.5 0 0 1 64.5 82.5 L 64.5 92 Z" fill="#312e81"/>
+
+    <!-- Right modern residential block -->
+    <rect x="76" y="68" width="18" height="24" rx="2.5" opacity="0.92"/>
+    <rect x="80" y="73" width="3.5" height="4" rx="0.8" fill="#6366f1"/>
+    <rect x="86.5" y="73" width="3.5" height="4" rx="0.8" fill="#6366f1"/>
+    <rect x="80" y="80" width="3.5" height="4" rx="0.8" fill="#6366f1"/>
+    <rect x="86.5" y="80" width="3.5" height="4" rx="0.8" fill="#6366f1"/>
+  </g>
+
+  <!-- Ground horizon accent line -->
+  <rect x="22" y="91" width="76" height="3.2" rx="1.6" fill="#ffffff" opacity="0.95"/>
+
+  <!-- Location Pin hovering top-right -->
+  <g transform="translate(76, 17)">
+    <path d="M 11 0 C 4.9 0 0 4.9 0 11 C 0 18.6 9.7 26.8 10.2 27.2 C 10.7 27.6 11.3 27.6 11.8 27.2 C 12.3 26.8 22 18.6 22 11 C 22 4.9 17.1 0 11 0 Z" fill="url(#mrm-pin-grad)" stroke="#ffffff" stroke-width="2"/>
+    <circle cx="11" cy="10.5" r="4" fill="#ffffff"/>
+  </g>
+</svg>

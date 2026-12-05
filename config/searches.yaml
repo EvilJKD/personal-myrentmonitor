@@ -1,0 +1,67 @@
+searches:
+  - id: madrid_centro_rooms
+    name: "Madrid Capital - Habitaciones bien comunicadas"
+    enabled: true
+    zones:
+      - Centro
+      - Chamberi
+      - Arganzuela
+      - Tetuan
+      - Retiro
+    property_types:
+      - room
+    min_price: 400
+    max_price: 650
+    min_sqm: 10
+    min_opportunity_score: 70
+    min_transit_score: 65
+    exclude_seasonal: true
+    notify_on_price_drop_pct: 5.0
+    channels:
+      - telegram
+      - email
+
+  - id: madrid_capital_studios_1br
+    name: "Madrid Capital - Estudios y 1 habitacion"
+    enabled: true
+    zones:
+      - Centro
+      - Chamberi
+      - Arganzuela
+      - Tetuan
+      - Retiro
+    property_types:
+      - studio
+      - 1br
+    min_price: 750
+    max_price: 1200
+    min_sqm: 30
+    min_opportunity_score: 72
+    min_transit_score: 60
+    exclude_seasonal: true
+    notify_on_price_drop_pct: 5.0
+    channels:
+      - telegram
+      - email
+
+  - id: madrid_surroundings_1br_2br
+    name: "Alrededores Madrid - 1 y 2 habitaciones (Metro/Cercanias)"
+    enabled: true
+    zones:
+      - Getafe
+      - Leganes
+      - Pozuelo de Alarcon
+      - Alcobendas
+    property_types:
+      - 1br
+      - 2br
+    min_price: 700
+    max_price: 1150
+    min_sqm: 45
+    min_opportunity_score: 70
+    min_transit_score: 50
+    exclude_seasonal: true
+    notify_on_price_drop_pct: 5.0
+    channels:
+      - telegram
+      - email
