@@ -629,3 +629,63 @@ def test_ensure_columns_idempotent_migration_on_legacy_sqlite(tmp_path: Path) ->
             migrated_engine.dispose()
     finally:
         engine.dispose()
+
+
+# -----------------------------------------------------------------------------
+# 7. Per-user saved listings (Favorites & Watch Later)
+# -----------------------------------------------------------------------------
+
+
+def test_saved_listings_toggle_notes_and_user_isolation(
+    db_session: Session,
+    sample_raw_listing: RawListing,
+) -> None:
+    from myrentmonitor.db import (
+        get_user_saved_map,
+        list_user_saved_listings,
+        toggle_saved_listing,
+        update_saved_listing_note,
+    )
+
+    listing, _, _ = upsert_listing(db_session, sample_raw_listing)
+    user_a = get_or_create_user_profile(
+        db_session, user_id="saved-user-a", email="a@madrid.test", display_name="User A"
+    )
+    user_b = get_or_create_user_profile(
+        db_session, user_id="saved-user-b", email="b@madrid.test", display_name="User B"
+    )
+
+    # User A saves as favorite and watch_later
+    assert toggle_saved_listing(db_session, user_a.id, listing.id, "favorite") is True
+    assert toggle_saved_listing(db_session, user_a.id, listing.id, "watch_later") is True
+
+    # Add personal note on favorite
+    assert (
+        update_saved_listing_note(
+            db_session, user_a.id, listing.id, "favorite", "Llamar el lunes"
+        )
+        is True
+    )
+
+    saved_a = get_user_saved_map(db_session, user_a.id)
+    assert listing.id in saved_a
+    assert saved_a[listing.id]["favorite"] == "Llamar el lunes"
+    assert saved_a[listing.id]["watch_later"] is None
+
+    # User B has zero saved items (strict per-user isolation)
+    assert get_user_saved_map(db_session, user_b.id) == {}
+    assert list_user_saved_listings(db_session, user_b.id) == []
+
+    # Filtering by list_type works
+    assert len(list_user_saved_listings(db_session, user_a.id, "favorite")) == 1
+    assert len(list_user_saved_listings(db_session, user_a.id, "watch_later")) == 1
+
+    # Toggling again removes favorite while keeping watch_later
+    assert toggle_saved_listing(db_session, user_a.id, listing.id, "favorite") is False
+    saved_a_after = get_user_saved_map(db_session, user_a.id)
+    assert "favorite" not in saved_a_after[listing.id]
+    assert "watch_later" in saved_a_after[listing.id]
+
+    # Invalid list_type raises ValueError
+    with pytest.raises(ValueError, match="Invalid list_type"):
+        toggle_saved_listing(db_session, user_a.id, listing.id, "archived")

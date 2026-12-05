@@ -355,6 +355,38 @@ class SentAlert(Base):
     listing: Mapped[Listing] = relationship(back_populates="sent_alerts")
 
 
+class UserSavedListing(Base):
+    """Per-user saved listings: favorites and watch-later bookmarks."""
+
+    __tablename__ = "user_saved_listings"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "listing_id",
+            "list_type",
+            name="uq_user_saved_listing_type",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("user_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    listing_id: Mapped[int] = mapped_column(
+        ForeignKey("listings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    list_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="favorite", index=True
+    )
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    user: Mapped[UserProfile] = relationship()
+    listing: Mapped[Listing] = relationship()
+
+
 # -----------------------------------------------------------------------------
 # Pydantic DTOs (module boundaries)
 # -----------------------------------------------------------------------------

@@ -18,6 +18,7 @@ from myrentmonitor.models import (
     PriceHistory,
     RawListing,
     UserProfile,
+    UserSavedListing,
     UserSearchAlert,
     compute_fingerprint,
     utcnow,
@@ -317,3 +318,91 @@ def list_all_enabled_user_alerts(
         .order_by(UserSearchAlert.id.asc())
     )
     return [(alert, profile) for alert, profile in session.execute(stmt).all()]
+
+
+VALID_SAVED_LIST_TYPES = {"favorite", "watch_later"}
+
+
+def toggle_saved_listing(
+    session: Session,
+    user_id: str,
+    listing_id: int,
+    list_type: str = "favorite",
+    notes: str | None = None,
+) -> bool:
+    """Toggle a listing in a user's saved list ('favorite' or 'watch_later').
+
+    Returns ``True`` if the listing is now saved, or ``False`` if it was removed.
+    """
+    if list_type not in VALID_SAVED_LIST_TYPES:
+        raise ValueError(
+            f"Invalid list_type '{list_type}'. Expected one of {sorted(VALID_SAVED_LIST_TYPES)}."
+        )
+
+    existing = session.scalar(
+        select(UserSavedListing).where(
+            UserSavedListing.user_id == user_id,
+            UserSavedListing.listing_id == listing_id,
+            UserSavedListing.list_type == list_type,
+        )
+    )
+    if existing is not None:
+        session.delete(existing)
+        session.flush()
+        return False
+
+    saved = UserSavedListing(
+        user_id=user_id,
+        listing_id=listing_id,
+        list_type=list_type,
+        notes=notes.strip() if notes and notes.strip() else None,
+    )
+    session.add(saved)
+    session.flush()
+    return True
+
+
+def update_saved_listing_note(
+    session: Session,
+    user_id: str,
+    listing_id: int,
+    list_type: str,
+    notes: str | None,
+) -> bool:
+    """Update the personal note on a user's saved listing."""
+    existing = session.scalar(
+        select(UserSavedListing).where(
+            UserSavedListing.user_id == user_id,
+            UserSavedListing.listing_id == listing_id,
+            UserSavedListing.list_type == list_type,
+        )
+    )
+    if existing is None:
+        return False
+    existing.notes = notes.strip() if notes and notes.strip() else None
+    session.flush()
+    return True
+
+
+def get_user_saved_map(session: Session, user_id: str) -> dict[int, dict[str, str | None]]:
+    """Return ``{listing_id: {list_type: notes}}`` for all saved items of a user."""
+    rows = session.scalars(
+        select(UserSavedListing).where(UserSavedListing.user_id == user_id)
+    ).all()
+    result: dict[int, dict[str, str | None]] = {}
+    for row in rows:
+        result.setdefault(row.listing_id, {})[row.list_type] = row.notes
+    return result
+
+
+def list_user_saved_listings(
+    session: Session,
+    user_id: str,
+    list_type: str | None = None,
+) -> list[UserSavedListing]:
+    """Return a user's saved listings (optionally filtered by list_type), newest first."""
+    stmt = select(UserSavedListing).where(UserSavedListing.user_id == user_id)
+    if list_type is not None:
+        stmt = stmt.where(UserSavedListing.list_type == list_type)
+    stmt = stmt.order_by(UserSavedListing.created_at.desc(), UserSavedListing.id.desc())
+    return list(session.scalars(stmt).all())

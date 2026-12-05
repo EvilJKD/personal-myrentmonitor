@@ -24,10 +24,13 @@ from myrentmonitor.config import (
 )
 from myrentmonitor.db import (
     get_or_create_user_profile,
+    get_user_saved_map,
     init_db,
     list_user_alerts,
     normalize_database_url,
     session_scope,
+    toggle_saved_listing,
+    update_saved_listing_note,
 )
 from myrentmonitor.models import Listing, UserProfile, UserSearchAlert, ZoneDailyStat
 
@@ -1427,7 +1430,25 @@ def _build_thumbnail_strip_html(
     return f'<div class="mrm-thumb-strip">{"".join(thumbs)}</div>{"".join(slides)}'
 
 
-def _render_opportunity_card(row: pd.Series) -> None:
+def _load_user_saved_map(
+    auth_user: AuthUser | None,
+) -> dict[int, dict[str, str | None]]:
+    """Fetch {listing_id: {list_type: notes}} for the signed-in user."""
+    if auth_user is None:
+        return {}
+    try:
+        with session_scope() as session:
+            return get_user_saved_map(session, auth_user.id)
+    except Exception:
+        return {}
+
+
+def _render_opportunity_card(
+    row: pd.Series,
+    auth_user: AuthUser | None = None,
+    saved_map: dict[int, dict[str, str | None]] | None = None,
+    key_prefix: str = "opps",
+) -> None:
     """Render a rich card for a single listing with photo strip and lightbox gallery."""
     title = _escape(row["title"])
     url = _escape(row["url"])
@@ -1587,17 +1608,22 @@ def _render_opportunity_card(row: pd.Series) -> None:
     """
     st.markdown(card_html, unsafe_allow_html=True)
 
-    if image_urls:
-        photo_word = "foto" if len(image_urls) == 1 else "fotos"
-        btn_col, _ = st.columns([1.4, 4.6])
-        with btn_col:
+    listing_id = int(row["id"])
+    saved_lists = (saved_map or {}).get(listing_id, {})
+    is_favorite = "favorite" in saved_lists
+    is_watch_later = "watch_later" in saved_lists
+
+    col_gal, col_fav, col_later, _ = st.columns([1.45, 1.3, 1.45, 2.0])
+    with col_gal:
+        if image_urls:
+            photo_word = "foto" if len(image_urls) == 1 else "fotos"
             if st.button(
                 f"🖼️ Ver galería ({len(image_urls)} {photo_word})",
-                key=f"open_gallery_{int(row['id'])}",
+                key=f"{key_prefix}_open_gallery_{listing_id}",
                 use_container_width=True,
             ):
                 st.session_state["_gallery_modal"] = {
-                    "listing_id": int(row["id"]),
+                    "listing_id": listing_id,
                     "title": str(row["title"]),
                     "zone_label": str(row["zone_label"]),
                     "listing_url": str(row["url"]),
@@ -1606,8 +1632,72 @@ def _render_opportunity_card(row: pd.Series) -> None:
                 }
                 _open_photo_gallery()
 
+    with col_fav:
+        fav_label = "⭐ En favoritos" if is_favorite else "☆ Favorito"
+        if st.button(
+            fav_label,
+            key=f"{key_prefix}_fav_{listing_id}",
+            type="primary" if is_favorite else "secondary",
+            use_container_width=True,
+        ):
+            if auth_user is None:
+                st.toast(
+                    "Inicia sesión en la barra lateral para guardar favoritos en tu cuenta.",
+                    icon="🔒",
+                )
+            else:
+                with session_scope() as session:
+                    get_or_create_user_profile(
+                        session,
+                        user_id=auth_user.id,
+                        email=auth_user.email,
+                        display_name=auth_user.display_name,
+                    )
+                    added = toggle_saved_listing(
+                        session, auth_user.id, listing_id, "favorite"
+                    )
+                st.toast(
+                    "Añadido a tus favoritos." if added else "Eliminado de favoritos.",
+                    icon="⭐" if added else "🗑️",
+                )
+                st.rerun()
 
-def render_tab_opportunities(df: pd.DataFrame) -> None:
+    with col_later:
+        later_label = "📌 Guardado" if is_watch_later else "🔖 Ver más tarde"
+        if st.button(
+            later_label,
+            key=f"{key_prefix}_later_{listing_id}",
+            type="primary" if is_watch_later else "secondary",
+            use_container_width=True,
+        ):
+            if auth_user is None:
+                st.toast(
+                    "Inicia sesión en la barra lateral para guardar anuncios para más tarde.",
+                    icon="🔒",
+                )
+            else:
+                with session_scope() as session:
+                    get_or_create_user_profile(
+                        session,
+                        user_id=auth_user.id,
+                        email=auth_user.email,
+                        display_name=auth_user.display_name,
+                    )
+                    added = toggle_saved_listing(
+                        session, auth_user.id, listing_id, "watch_later"
+                    )
+                st.toast(
+                    "Guardado para ver más tarde." if added else "Quitado de ver más tarde.",
+                    icon="🔖" if added else "🗑️",
+                )
+                st.rerun()
+
+
+def render_tab_opportunities(
+    df: pd.DataFrame,
+    auth_user: AuthUser | None = None,
+    saved_map: dict[int, dict[str, str | None]] | None = None,
+) -> None:
     """Render Tab 1: KPI cards and ranked list of top opportunities."""
     if df.empty:
         st.info("No hay anuncios que coincidan con los filtros seleccionados.")
@@ -1736,7 +1826,116 @@ def render_tab_opportunities(df: pd.DataFrame) -> None:
         )
     else:
         for _, row in display_df.iterrows():
-            _render_opportunity_card(row)
+            _render_opportunity_card(
+                row,
+                auth_user=auth_user,
+                saved_map=saved_map,
+                key_prefix="opps",
+            )
+
+
+# -----------------------------------------------------------------------------
+# Tab 1b: ⭐ Guardados (Favoritos & Ver más tarde por usuario)
+# -----------------------------------------------------------------------------
+
+
+def render_tab_saved(
+    listings_df: pd.DataFrame,
+    auth_user: AuthUser | None,
+    saved_map: dict[int, dict[str, str | None]],
+) -> None:
+    """Render the per-user Favorites and Watch Later tab with personal notes."""
+    st.subheader("⭐ Mis publicaciones guardadas")
+
+    if auth_user is None:
+        st.info(
+            "🔒 **Inicia sesión en la barra lateral** para guardar tus pisos favoritos, "
+            "marcar anuncios para ver más tarde y añadir notas personales vinculadas a tu cuenta."
+        )
+        return
+
+    fav_ids = {lid for lid, lists in saved_map.items() if "favorite" in lists}
+    later_ids = {lid for lid, lists in saved_map.items() if "watch_later" in lists}
+    all_saved_ids = fav_ids | later_ids
+
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Total guardados", len(all_saved_ids))
+    k2.metric("⭐ Favoritos", len(fav_ids))
+    k3.metric("🔖 Ver más tarde", len(later_ids))
+
+    if not all_saved_ids or listings_df.empty:
+        st.info(
+            "Todavía no tienes publicaciones guardadas. Ve a la pestaña **🔥 Oportunidades** "
+            "y pulsa **☆ Favorito** o **🔖 Ver más tarde** en cualquier anuncio."
+        )
+        return
+
+    filter_mode = st.radio(
+        "Mostrar lista",
+        options=["Todos", "⭐ Favoritos", "🔖 Ver más tarde"],
+        horizontal=True,
+        key="saved_tab_filter",
+    )
+
+    if filter_mode == "⭐ Favoritos":
+        target_ids = fav_ids
+        note_list_type = "favorite"
+    elif filter_mode == "🔖 Ver más tarde":
+        target_ids = later_ids
+        note_list_type = "watch_later"
+    else:
+        target_ids = all_saved_ids
+        note_list_type = None
+
+    saved_df = listings_df[listings_df["id"].isin(target_ids)].copy()
+    if saved_df.empty:
+        st.info("No hay anuncios en esta lista.")
+        return
+
+    saved_df = saved_df.sort_values(
+        by=["opportunity_score", "price"], ascending=[False, True], na_position="last"
+    )
+
+    for _, row in saved_df.iterrows():
+        lid = int(row["id"])
+        _render_opportunity_card(
+            row,
+            auth_user=auth_user,
+            saved_map=saved_map,
+            key_prefix="saved",
+        )
+
+        # Personal note editor for this saved listing
+        entry_lists = saved_map.get(lid, {})
+        active_list_type = (
+            note_list_type
+            if (note_list_type and note_list_type in entry_lists)
+            else ("favorite" if "favorite" in entry_lists else "watch_later")
+        )
+        current_note = entry_lists.get(active_list_type) or ""
+
+        note_col, save_col = st.columns([4.5, 1.2])
+        with note_col:
+            new_note = st.text_input(
+                "Nota personal",
+                value=current_note,
+                placeholder="Ej: Llamar el lunes, muy cerca del metro, preguntar por calefacción...",
+                key=f"saved_note_input_{lid}",
+                label_visibility="collapsed",
+            )
+        with save_col:
+            if st.button(
+                "💾 Guardar nota",
+                key=f"saved_note_btn_{lid}",
+                use_container_width=True,
+            ):
+                with session_scope() as session:
+                    update_saved_listing_note(
+                        session, auth_user.id, lid, active_list_type, new_note
+                    )
+                st.toast("Nota guardada.", icon="💾")
+                st.rerun()
+        st.markdown("<div style='margin-bottom:0.5rem;'></div>", unsafe_allow_html=True)
 
 
 # -----------------------------------------------------------------------------
@@ -2828,9 +3027,14 @@ def main() -> None:
             "Para cargar anuncios reales y vigentes, configura tus credenciales en `.env` (por ejemplo, alertas por Email IMAP, Idealista API o Apify) y ejecuta `myrentmonitor run`."
         )
 
-    tab_opps, tab_trends, tab_map, tab_drops, tab_alerts = st.tabs(
+    saved_map = _load_user_saved_map(auth_user)
+    saved_count = len(saved_map)
+    saved_tab_label = f"⭐ Guardados ({saved_count})" if saved_count > 0 else "⭐ Guardados"
+
+    tab_opps, tab_saved, tab_trends, tab_map, tab_drops, tab_alerts = st.tabs(
         [
             "🔥 Oportunidades",
+            saved_tab_label,
             "📈 Tendencias por Zona",
             "🚇 Mapa y Conectividad",
             "📉 Historial de Bajadas",
@@ -2839,7 +3043,10 @@ def main() -> None:
     )
 
     with tab_opps:
-        render_tab_opportunities(filtered_df)
+        render_tab_opportunities(filtered_df, auth_user=auth_user, saved_map=saved_map)
+
+    with tab_saved:
+        render_tab_saved(listings_df, auth_user=auth_user, saved_map=saved_map)
 
     with tab_trends:
         render_tab_trends(filtered_df, zone_stats_df, filters_meta)

@@ -283,3 +283,47 @@ CREATE POLICY "sent_alerts_select_own"
     ON public.sent_alerts FOR SELECT
     TO authenticated
     USING (auth.uid()::text = user_id);
+
+-- ---------------------------------------------------------------------------
+-- 9. Per-user saved listings (Favorites & Watch Later)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.user_saved_listings (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     VARCHAR(64) NOT NULL REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+    listing_id  BIGINT NOT NULL REFERENCES public.listings(id) ON DELETE CASCADE,
+    list_type   VARCHAR(32) NOT NULL DEFAULT 'favorite',
+    notes       TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_user_saved_listing_type UNIQUE (user_id, listing_id, list_type)
+);
+
+CREATE INDEX IF NOT EXISTS ix_user_saved_listings_user_id ON public.user_saved_listings (user_id);
+CREATE INDEX IF NOT EXISTS ix_user_saved_listings_listing_id ON public.user_saved_listings (listing_id);
+CREATE INDEX IF NOT EXISTS ix_user_saved_listings_list_type ON public.user_saved_listings (list_type);
+
+ALTER TABLE public.user_saved_listings ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "user_saved_listings_select_own" ON public.user_saved_listings;
+CREATE POLICY "user_saved_listings_select_own"
+    ON public.user_saved_listings FOR SELECT
+    TO authenticated
+    USING (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "user_saved_listings_insert_own" ON public.user_saved_listings;
+CREATE POLICY "user_saved_listings_insert_own"
+    ON public.user_saved_listings FOR INSERT
+    TO authenticated
+    WITH CHECK (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "user_saved_listings_update_own" ON public.user_saved_listings;
+CREATE POLICY "user_saved_listings_update_own"
+    ON public.user_saved_listings FOR UPDATE
+    TO authenticated
+    USING (auth.uid()::text = user_id)
+    WITH CHECK (auth.uid()::text = user_id);
+
+DROP POLICY IF EXISTS "user_saved_listings_delete_own" ON public.user_saved_listings;
+CREATE POLICY "user_saved_listings_delete_own"
+    ON public.user_saved_listings FOR DELETE
+    TO authenticated
+    USING (auth.uid()::text = user_id);
