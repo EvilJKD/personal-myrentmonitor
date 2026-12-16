@@ -36,6 +36,11 @@ from myrentmonitor.connectors.idealista_api import (
     parse_idealista_api_item,
 )
 from myrentmonitor.connectors.mock_connector import MockMadridConnector
+from myrentmonitor.connectors.scrapingbee_idealista import (
+    ScrapingBeeIdealistaConnector,
+    build_idealista_search_urls,
+    parse_idealista_search_html,
+)
 
 __all__ = [
     "ApifyConnector",
@@ -46,6 +51,8 @@ __all__ = [
     "IdealistaApiConnector",
     "MockMadridConnector",
     "PisosComConnector",
+    "ScrapingBeeIdealistaConnector",
+    "build_idealista_search_urls",
     "extract_rental_attributes",
     "get_enabled_connectors",
     "normalize_apify_fotocasa_item",
@@ -61,5 +68,6 @@ __all__ = [
     "parse_fotocasa_json",
     "parse_idealista_api_item",
     "parse_idealista_email_html",
+    "parse_idealista_search_html",
     "parse_pisos_com_html",
 ]

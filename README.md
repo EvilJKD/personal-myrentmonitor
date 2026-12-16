@@ -125,7 +125,7 @@ Puedes ejecutar MyRentMonitor en la nube **sin pagar nada** combinando capas gra
 - **Base de datos**: PostgreSQL en **Neon** o **Supabase** (en lugar del SQLite local).
 - **IA**: **Google Gemini API** (`gemini-2.5-flash`).
 - **Alertas**: **Bot de Telegram** y/o **Gmail SMTP**.
-- **Ingesta**: Alertas por **Email IMAP** de Idealista/Fotocasa/Badi + opcionalmente **Idealista API** o **Apify**.
+- **Ingesta**: Alertas por **Email IMAP** de Idealista/Fotocasa/Badi + opcionalmente **Idealista API**, **ScrapingBee (Idealista)** o **Apify**.
 - **Automatización**: **GitHub Actions** cada 3 horas (`.github/workflows/monitor.yml`).
 - **Dashboard público/privado**: **Streamlit Community Cloud** o **Docker**.
 
@@ -182,13 +182,22 @@ Esta es la forma más fiable y sin bloqueos anti-bot de ingerir anuncios nuevos 
 1. Solicita acceso a la API oficial de Idealista (`https://developers.idealista.com/access-request`, capa gratuita de 100 peticiones/mes).
 2. Configura `IDEALISTA_API_KEY` y `IDEALISTA_API_SECRET`. El conector controla automáticamente el consumo mensual para no exceder la cuota.
 
-### 6. Apify (Opcional)
+### 6. Apify y ScrapingBee para Idealista (Opcional)
 
 Si deseas complementar con actores de Apify, añade:
 ```env
 APIFY_TOKEN=apify_api_...
 APIFY_IDEALISTA_ACTOR=usuario~idealista-actor
 APIFY_FOTOCASA_ACTOR=usuario~fotocasa-actor
+```
+
+También puedes usar **ScrapingBee** (`scrapingbee_idealista`) para extraer anuncios de Idealista con renderizado JS y proxy español:
+```env
+SCRAPINGBEE_API_KEY=tu_api_key_scrapingbee
+SCRAPINGBEE_RENDER_JS=true
+SCRAPINGBEE_PREMIUM_PROXY=false
+SCRAPINGBEE_COUNTRY_CODE=es
+SCRAPINGBEE_MAX_PAGES=2
 ```
 
 ### 7. Automatización con GitHub Actions
@@ -200,7 +209,7 @@ El repositorio incluye `.github/workflows/monitor.yml`, que ejecuta `myrentmonit
 3. Añade los secretos necesarios:
    - Obligatorio para persistencia en la nube: `DATABASE_URL`
    - Recomendados: `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `IMAP_HOST`, `IMAP_USER`, `IMAP_PASSWORD`
-   - Opcionales: `IDEALISTA_API_KEY`, `IDEALISTA_API_SECRET`, `APIFY_TOKEN`, `APIFY_IDEALISTA_ACTOR`, `APIFY_FOTOCASA_ACTOR`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_TO`
+   - Opcionales: `IDEALISTA_API_KEY`, `IDEALISTA_API_SECRET`, `SCRAPINGBEE_API_KEY`, `SCRAPINGBEE_PREMIUM_PROXY`, `SCRAPINGBEE_MAX_PAGES`, `APIFY_TOKEN`, `APIFY_IDEALISTA_ACTOR`, `APIFY_FOTOCASA_ACTOR`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_TO`
 4. En la pestaña **Actions**, lanza manualmente **MyRentMonitor Scheduled Run** para verificar la primera ejecución.
 
 ### 8. Despliegue del Dashboard

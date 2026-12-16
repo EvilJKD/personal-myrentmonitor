@@ -482,10 +482,14 @@ def get_enabled_connectors(
     from myrentmonitor.connectors.email_alerts import EmailAlertsConnector
     from myrentmonitor.connectors.idealista_api import IdealistaApiConnector
     from myrentmonitor.connectors.mock_connector import MockMadridConnector
+    from myrentmonitor.connectors.scrapingbee_idealista import (
+        ScrapingBeeIdealistaConnector,
+    )
 
     candidates: list[BaseConnector] = [
         IdealistaApiConnector(),
         EmailAlertsConnector(),
+        ScrapingBeeIdealistaConnector(),
         ApifyConnector(),
         PisosComConnector(),
         FotocasaPublicConnector(),

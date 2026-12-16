@@ -14,6 +14,7 @@ from myrentmonitor.doctor import (
     check_gemini,
     check_imap,
     check_public_connectors,
+    check_scrapingbee,
     check_smtp,
     check_supabase_auth,
     check_telegram,
@@ -35,7 +36,10 @@ def test_check_database_ok(tmp_path: Path) -> None:
 
 
 def test_optional_checks_return_skipped_when_unset(tmp_path: Path) -> None:
-    settings = Settings(database_url=f"sqlite:///{(tmp_path / 'empty.db').as_posix()}")
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{(tmp_path / 'empty.db').as_posix()}",
+    )
 
     assert check_supabase_auth(settings).status == "skipped"
     assert check_gemini(settings).status == "skipped"
@@ -46,6 +50,7 @@ def test_optional_checks_return_skipped_when_unset(tmp_path: Path) -> None:
 
 def test_check_supabase_auth_ok_and_unauthorized() -> None:
     settings = Settings(
+        _env_file=None,
         supabase_url="https://demo-proj.supabase.co",
         supabase_anon_key="sb_publishable_secret_value",
     )
@@ -69,7 +74,11 @@ def test_check_supabase_auth_ok_and_unauthorized() -> None:
 
 def test_check_telegram_ok_and_no_token_leak_on_fail() -> None:
     secret_token = "9988776655:AAFakeSecretTelegramTokenValue"
-    settings = Settings(telegram_bot_token=secret_token, telegram_chat_id="12345")
+    settings = Settings(
+        _env_file=None,
+        telegram_bot_token=secret_token,
+        telegram_chat_id="12345",
+    )
 
     with respx.mock(assert_all_called=True) as mock:
         mock.get(f"https://api.telegram.org/bot{secret_token}/getMe").mock(
@@ -93,12 +102,12 @@ def test_check_telegram_ok_and_no_token_leak_on_fail() -> None:
 
 
 def test_check_public_connectors_ok_and_antibot_warn() -> None:
-    settings = Settings()
+    settings = Settings(_env_file=None)
 
     with respx.mock(assert_all_called=True) as mock:
-        mock.get(
-            "https://api.badiapp.com/v1/search/rooms?lat=40.4168&lng=-3.7038&radius=15000&currency=EUR"
-        ).mock(return_value=httpx.Response(200, json={"rooms": []}))
+        mock.get("https://badi.com/es/s/Madrid--Espa%C3%B1a").mock(
+            return_value=httpx.Response(200, text="<html><body>Badi Madrid</body></html>")
+        )
         mock.get(
             "https://www.pisos.com/alquiler/pisos-madrid_capital_zona_urbana/"
         ).mock(return_value=httpx.Response(403, text="Attention Required! | Cloudflare"))
@@ -120,6 +129,7 @@ def test_run_doctor_checks_without_public_scrapers(tmp_path: Path) -> None:
     init_db(db_url).dispose()
 
     settings = Settings(
+        _env_file=None,
         database_url=db_url,
         overpass_url="https://overpass-api.de/api/interpreter",
     )
@@ -130,8 +140,37 @@ def test_run_doctor_checks_without_public_scrapers(tmp_path: Path) -> None:
         )
         results = run_doctor_checks(settings, include_public_scrapers=False)
 
-    assert len(results) == 7
+    assert len(results) == 8
     by_service = {r.service: r for r in results}
     assert by_service["Base de datos"].status == "ok"
     assert by_service["Overpass API (Transporte)"].status == "ok"
     assert by_service["Google Gemini"].status == "skipped"
+    assert by_service["ScrapingBee (Idealista)"].status == "skipped"
+
+
+def test_check_scrapingbee_skipped_ok_and_no_key_leak() -> None:
+    assert check_scrapingbee(Settings(_env_file=None)).status == "skipped"
+
+    secret_key = "sb_live_very_secret_key_value"
+    settings = Settings(_env_file=None, scrapingbee_api_key=secret_key)
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://app.scrapingbee.com/api/v1/usage").mock(
+            return_value=httpx.Response(
+                200,
+                json={"max_api_credit": 1000, "used_api_credit": 125},
+            )
+        )
+        ok_res = check_scrapingbee(settings)
+        assert ok_res.status == "ok"
+        assert "875/1000" in ok_res.detail
+        assert secret_key not in ok_res.detail
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://app.scrapingbee.com/api/v1/usage").mock(
+            return_value=httpx.Response(401, json={"error": "Invalid API key"})
+        )
+        fail_res = check_scrapingbee(settings)
+        assert fail_res.status == "fail"
+        assert "401" in fail_res.detail
+        assert secret_key not in fail_res.detail

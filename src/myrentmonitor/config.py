@@ -64,6 +64,13 @@ class Settings(BaseSettings):
     apify_idealista_actor: str | None = None
     apify_fotocasa_actor: str | None = None
 
+    # ScrapingBee (Idealista)
+    scrapingbee_api_key: str | None = None
+    scrapingbee_render_js: bool = True
+    scrapingbee_premium_proxy: bool = False
+    scrapingbee_country_code: str = "es"
+    scrapingbee_max_pages: int = 2
+
     # Transit & HTTP
     overpass_url: str = "https://overpass-api.de/api/interpreter"
     user_agent: str = "MyRentMonitor/0.1.0 (+https://github.com/myrentmonitor)"

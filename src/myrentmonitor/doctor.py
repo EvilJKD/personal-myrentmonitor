@@ -251,6 +251,53 @@ def check_smtp(settings: Settings) -> CheckResult:
         )
 
 
+def check_scrapingbee(settings: Settings) -> CheckResult:
+    """Verify ScrapingBee API key and remaining credits (0 credits consumed)."""
+    api_key = (settings.scrapingbee_api_key or "").strip()
+    if not api_key:
+        return CheckResult(
+            service="ScrapingBee (Idealista)",
+            status="skipped",
+            detail="Sin SCRAPINGBEE_API_KEY",
+        )
+
+    url = "https://app.scrapingbee.com/api/v1/usage"
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.get(url, params={"api_key": api_key})
+        if resp.status_code == 200:
+            data = resp.json()
+            max_credits = data.get("max_api_credit")
+            used_credits = data.get("used_api_credit")
+            if max_credits is not None and used_credits is not None:
+                remaining = int(max_credits) - int(used_credits)
+                credit_info = f"créditos restantes: {remaining}/{int(max_credits)}"
+            else:
+                credit_info = "clave válida"
+            return CheckResult(
+                service="ScrapingBee (Idealista)",
+                status="ok",
+                detail=f"Conectado ({credit_info})",
+            )
+        if resp.status_code in (401, 403):
+            return CheckResult(
+                service="ScrapingBee (Idealista)",
+                status="fail",
+                detail=f"API key inválida o rechazada (HTTP {resp.status_code})",
+            )
+        return CheckResult(
+            service="ScrapingBee (Idealista)",
+            status="fail",
+            detail=f"Respuesta inesperada de ScrapingBee (HTTP {resp.status_code})",
+        )
+    except Exception as exc:
+        return CheckResult(
+            service="ScrapingBee (Idealista)",
+            status="fail",
+            detail=_sanitize_error(exc, api_key),
+        )
+
+
 def check_overpass(settings: Settings) -> CheckResult:
     """Verify reachability of the OpenStreetMap Overpass API status endpoint."""
     overpass_url = settings.overpass_url.strip()
@@ -292,7 +339,7 @@ def check_public_connectors(settings: Settings) -> list[CheckResult]:
     probes = [
         (
             "Conector Badi",
-            "https://api.badiapp.com/v1/search/rooms?lat=40.4168&lng=-3.7038&radius=15000&currency=EUR",
+            "https://badi.com/es/s/Madrid--Espa%C3%B1a",
         ),
         (
             "Conector Pisos.com",
@@ -357,6 +404,7 @@ def run_doctor_checks(
         check_database(settings),
         check_supabase_auth(settings),
         check_gemini(settings),
+        check_scrapingbee(settings),
         check_telegram(settings),
         check_imap(settings),
         check_smtp(settings),

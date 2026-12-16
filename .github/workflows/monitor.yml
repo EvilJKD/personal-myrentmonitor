@@ -55,6 +55,9 @@ jobs:
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           APIFY_IDEALISTA_ACTOR: ${{ secrets.APIFY_IDEALISTA_ACTOR }}
           APIFY_FOTOCASA_ACTOR: ${{ secrets.APIFY_FOTOCASA_ACTOR }}
+          SCRAPINGBEE_API_KEY: ${{ secrets.SCRAPINGBEE_API_KEY }}
+          SCRAPINGBEE_PREMIUM_PROXY: ${{ secrets.SCRAPINGBEE_PREMIUM_PROXY || 'false' }}
+          SCRAPINGBEE_MAX_PAGES: ${{ secrets.SCRAPINGBEE_MAX_PAGES || '2' }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
