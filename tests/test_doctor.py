@@ -1,0 +1,137 @@
+"""Offline unit tests for `myrentmonitor.doctor` diagnostic checks."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import respx
+
+from myrentmonitor.config import Settings
+from myrentmonitor.db import init_db
+from myrentmonitor.doctor import (
+    check_database,
+    check_gemini,
+    check_imap,
+    check_public_connectors,
+    check_smtp,
+    check_supabase_auth,
+    check_telegram,
+    run_doctor_checks,
+)
+
+
+def test_check_database_ok(tmp_path: Path) -> None:
+    db_file = tmp_path / "doctor_test.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    engine = init_db(db_url)
+    engine.dispose()
+
+    settings = Settings(database_url=db_url)
+    res = check_database(settings)
+    assert res.status == "ok"
+    assert "sqlite" in res.detail
+    assert "tablas" in res.detail
+
+
+def test_optional_checks_return_skipped_when_unset(tmp_path: Path) -> None:
+    settings = Settings(database_url=f"sqlite:///{(tmp_path / 'empty.db').as_posix()}")
+
+    assert check_supabase_auth(settings).status == "skipped"
+    assert check_gemini(settings).status == "skipped"
+    assert check_telegram(settings).status == "skipped"
+    assert check_imap(settings).status == "skipped"
+    assert check_smtp(settings).status == "skipped"
+
+
+def test_check_supabase_auth_ok_and_unauthorized() -> None:
+    settings = Settings(
+        supabase_url="https://demo-proj.supabase.co",
+        supabase_anon_key="sb_publishable_secret_value",
+    )
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://demo-proj.supabase.co/auth/v1/settings").mock(
+            return_value=httpx.Response(200, json={"external": {"email": True}})
+        )
+        ok_res = check_supabase_auth(settings)
+        assert ok_res.status == "ok"
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://demo-proj.supabase.co/auth/v1/settings").mock(
+            return_value=httpx.Response(401, json={"message": "Invalid API key"})
+        )
+        fail_res = check_supabase_auth(settings)
+        assert fail_res.status == "fail"
+        assert "401" in fail_res.detail
+        assert "sb_publishable_secret_value" not in fail_res.detail
+
+
+def test_check_telegram_ok_and_no_token_leak_on_fail() -> None:
+    secret_token = "9988776655:AAFakeSecretTelegramTokenValue"
+    settings = Settings(telegram_bot_token=secret_token, telegram_chat_id="12345")
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(f"https://api.telegram.org/bot{secret_token}/getMe").mock(
+            return_value=httpx.Response(
+                200,
+                json={"ok": True, "result": {"id": 1, "username": "myrent_bot"}},
+            )
+        )
+        ok_res = check_telegram(settings)
+        assert ok_res.status == "ok"
+        assert "@myrent_bot" in ok_res.detail
+        assert secret_token not in ok_res.detail
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(f"https://api.telegram.org/bot{secret_token}/getMe").mock(
+            return_value=httpx.Response(401, json={"ok": False})
+        )
+        fail_res = check_telegram(settings)
+        assert fail_res.status == "fail"
+        assert secret_token not in fail_res.detail
+
+
+def test_check_public_connectors_ok_and_antibot_warn() -> None:
+    settings = Settings()
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(
+            "https://api.badiapp.com/v1/search/rooms?lat=40.4168&lng=-3.7038&radius=15000&currency=EUR"
+        ).mock(return_value=httpx.Response(200, json={"rooms": []}))
+        mock.get(
+            "https://www.pisos.com/alquiler/pisos-madrid_capital_zona_urbana/"
+        ).mock(return_value=httpx.Response(403, text="Attention Required! | Cloudflare"))
+        mock.get(
+            "https://www.fotocasa.es/es/alquiler/viviendas/madrid-capital/todas-las-zonas/l"
+        ).mock(return_value=httpx.Response(429, text="Too Many Requests"))
+
+        results = {r.service: r for r in check_public_connectors(settings)}
+
+    assert results["Conector Badi"].status == "ok"
+    assert results["Conector Pisos.com"].status == "warn"
+    assert "anti-bot" in results["Conector Pisos.com"].detail.lower()
+    assert results["Conector Fotocasa"].status == "warn"
+
+
+def test_run_doctor_checks_without_public_scrapers(tmp_path: Path) -> None:
+    db_file = tmp_path / "doctor_full.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    init_db(db_url).dispose()
+
+    settings = Settings(
+        database_url=db_url,
+        overpass_url="https://overpass-api.de/api/interpreter",
+    )
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://overpass-api.de/api/status").mock(
+            return_value=httpx.Response(200, text="Connected as: 123")
+        )
+        results = run_doctor_checks(settings, include_public_scrapers=False)
+
+    assert len(results) == 7
+    by_service = {r.service: r for r in results}
+    assert by_service["Base de datos"].status == "ok"
+    assert by_service["Overpass API (Transporte)"].status == "ok"
+    assert by_service["Google Gemini"].status == "skipped"

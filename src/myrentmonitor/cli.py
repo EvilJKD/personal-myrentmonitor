@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from myrentmonitor.config import get_settings
 from myrentmonitor.dashboard import APP_PATH
 from myrentmonitor.db import init_db, session_scope
+from myrentmonitor.doctor import run_doctor_checks
 from myrentmonitor.models import (
     AIEvaluation,
     Listing,
@@ -254,6 +255,54 @@ def stats_command(
                 "[yellow]No hay anuncios activos con superficie registrada. "
                 "Ejecuta 'myrentmonitor seed-demo' o 'myrentmonitor run'.[/yellow]"
             )
+
+
+@app.command("doctor")
+def doctor_command(
+    skip_scrapers: bool = typer.Option(
+        False,
+        "--skip-scrapers",
+        help="Omite la comprobación HTTP directa a Badi, Pisos.com y Fotocasa.",
+    ),
+) -> None:
+    """Comprueba en vivo credenciales, base de datos, APIs y conectores configurados."""
+    settings = get_settings()
+    results = run_doctor_checks(
+        settings,
+        include_public_scrapers=not skip_scrapers,
+    )
+
+    status_badges = {
+        "ok": "[bold green]OK[/bold green]",
+        "warn": "[bold yellow]WARN[/bold yellow]",
+        "fail": "[bold red]FAIL[/bold red]",
+        "skipped": "[dim]SKIP[/dim]",
+    }
+
+    table = Table(
+        title="Diagnóstico de MyRentMonitor",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    table.add_column("Servicio", style="bold")
+    table.add_column("Estado", justify="center")
+    table.add_column("Detalle")
+
+    counts = {"ok": 0, "warn": 0, "fail": 0, "skipped": 0}
+    for res in results:
+        counts[res.status] += 1
+        table.add_row(res.service, status_badges[res.status], res.detail)
+
+    console.print(table)
+    console.print(
+        f"[green]OK: {counts['ok']}[/green] · "
+        f"[yellow]WARN: {counts['warn']}[/yellow] · "
+        f"[red]FAIL: {counts['fail']}[/red] · "
+        f"[dim]SKIP: {counts['skipped']}[/dim]"
+    )
+
+    if counts["fail"] > 0:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":
