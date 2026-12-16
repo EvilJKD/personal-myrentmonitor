@@ -12,9 +12,11 @@ from typing import Any
 from sqlalchemy import select
 
 from myrentmonitor.analysis import (
+    HEURISTIC_MODEL_NAME,
     compute_daily_zone_stats,
-    evaluate_and_save,
+    evaluate_batch_and_save,
     get_zone_benchmark,
+    refresh_price_vs_zone_without_ai,
 )
 from myrentmonitor.auth import SupabaseAuthClient
 from myrentmonitor.config import SearchesConfig, Settings, get_settings, load_searches
@@ -142,6 +144,9 @@ def run_monitor_pipeline(
         "new": 0,
         "price_drops": 0,
         "evaluated": 0,
+        "gemini_requests": 0,
+        "gemini_evaluated": 0,
+        "heuristic_evaluated": 0,
         "alerts_sent": 0,
         "deactivated": 0,
     }
@@ -201,35 +206,49 @@ def run_monitor_pipeline(
         # 3. Recompute daily zone stats before AI benchmarking.
         compute_daily_zone_stats(session)
 
-        # 4. Evaluate listings that are new, had a price drop, or lack AIEvaluation.
+        # 4. Evaluate listings that are new, had a significant price drop, or lack AIEvaluation.
         eval_by_listing: dict[int, AIEvaluation | None] = {}
+        pending_eval_items: list[tuple[Listing, dict[str, Any] | None, TransitInfo | None]] = []
+
         for listing_id, entry in processed.items():
             listing = entry["listing"]
             existing_eval = session.execute(
                 select(AIEvaluation).where(AIEvaluation.listing_id == listing_id)
             ).scalar_one_or_none()
+            price_drop_pct = entry["price_drop_pct"]
 
-            needs_eval = (
-                entry["is_new"]
-                or entry["price_drop_pct"] is not None
-                or existing_eval is None
+            if existing_eval is not None and not entry["is_new"]:
+                if price_drop_pct is None:
+                    eval_by_listing[listing_id] = existing_eval
+                    continue
+                if existing_eval.model_used != HEURISTIC_MODEL_NAME and price_drop_pct < 5.0:
+                    benchmark = get_zone_benchmark(
+                        session, listing.zone, listing.property_type
+                    )
+                    eval_by_listing[listing_id] = refresh_price_vs_zone_without_ai(
+                        session, existing_eval, listing, benchmark
+                    )
+                    continue
+
+            benchmark = get_zone_benchmark(
+                session, listing.zone, listing.property_type
             )
-            if needs_eval:
-                benchmark = get_zone_benchmark(
-                    session, listing.zone, listing.property_type
-                )
-                evaluation = evaluate_and_save(
-                    session,
-                    listing,
-                    benchmark,
-                    transit_by_listing.get(listing_id),
-                    cfg,
-                )
-                summary["evaluated"] += 1
-            else:
-                evaluation = existing_eval
+            pending_eval_items.append(
+                (listing, benchmark, transit_by_listing.get(listing_id))
+            )
 
-            eval_by_listing[listing_id] = evaluation
+        if pending_eval_items:
+            batch_evals, batch_stats = evaluate_batch_and_save(
+                session,
+                pending_eval_items,
+                cfg,
+                profiles=fetch_profiles,
+            )
+            eval_by_listing.update(batch_evals)
+            summary["evaluated"] += len(batch_evals)
+            summary["gemini_requests"] += batch_stats["gemini_requests"]
+            summary["gemini_evaluated"] += batch_stats["gemini_evaluated"]
+            summary["heuristic_evaluated"] += batch_stats["heuristic_evaluated"]
 
         # 5. Dispatch deduplicated alerts for per-user alerts and global YAML fallback profiles.
         enabled_user_alerts = list_all_enabled_user_alerts(session)

@@ -7,11 +7,12 @@ import logging
 import re
 from typing import Any
 
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from myrentmonitor.analysis.trends import compute_price_vs_zone_pct
-from myrentmonitor.config import Settings
+from myrentmonitor.config import SearchProfile, Settings
 from myrentmonitor.models import (
     AIEvaluation,
     Listing,
@@ -94,6 +95,18 @@ _NEGATIVE_FEATURE_PATTERNS = (
     (r"\binterior\b", "Vivienda interior", 4),
     (r"\ba\s+reformar\b|\bnecesita\s+reforma\b", "Necesita reforma", 6),
 )
+
+
+class BatchOpportunityItem(OpportunityEvaluation):
+    """Single listing evaluation inside a batched Gemini structured response."""
+
+    listing_id: int
+
+
+class BatchOpportunityResponse(BaseModel):
+    """Structured JSON wrapper returned by a batched Gemini evaluation request."""
+
+    items: list[BatchOpportunityItem] = Field(default_factory=list)
 
 
 def _matches_any(text: str, patterns: tuple[str, ...]) -> bool:
@@ -365,19 +378,186 @@ def evaluate_listing(
     return evaluate_listing_heuristic(listing, benchmark, transit)
 
 
-def evaluate_and_save(
+def _build_gemini_batch_prompt(
+    items: list[tuple[Listing, dict[str, Any] | None, TransitInfo | None]],
+) -> str:
+    """Build one compact Spanish prompt to evaluate multiple listings in a single request."""
+    lines = [
+        f"Evalúa los siguientes {len(items)} anuncios de alquiler en Madrid y devuelve un JSON con la clave `items`.",
+        "Incluye exactamente un objeto en `items` por cada `listing_id` proporcionado, conservando el mismo `listing_id`.",
+        "",
+        "Criterios para cada anuncio:",
+        "- `is_seasonal`: true si es alquiler de temporada, estancia temporal, estudiantes o meses sueltos.",
+        "- `utilities_included`: true si incluye gastos (agua, luz, wifi, comunidad), false si son aparte, null si no consta.",
+        "- `agency_fee_mentioned`: true si menciona honorarios/comisión/mes de agencia, false si dice sin comisión/particular, null si no consta.",
+        "- `price_vs_zone_pct`: usa el porcentaje calculado indicado si está disponible.",
+        "- `opportunity_score` (0-100): pondera precio frente a zona, características, transporte público y alertas.",
+        "- `pros`: 2-4 puntos fuertes breves en español; `cons`: 1-4 puntos débiles en español; `summary`: veredicto de 1-2 frases.",
+        "",
+        "Anuncios a evaluar:",
+    ]
+
+    for listing, benchmark, transit in items:
+        price_vs_zone_pct = compute_price_vs_zone_pct(listing, benchmark)
+        sqm_part = f", {listing.size_sqm:.0f} m²" if listing.size_sqm is not None else ""
+        pct_part = (
+            f", {price_vs_zone_pct:+.1f}% vs media zona"
+            if price_vs_zone_pct is not None
+            else ""
+        )
+        transit_part = (
+            f"Conectividad {transit.transit_score}/100 ({transit.summary})"
+            if transit is not None
+            else "Transporte N/D"
+        )
+        desc = re.sub(r"\s+", " ", (listing.description or "").strip())
+        if len(desc) > 700:
+            desc = desc[:697] + "..."
+        if not desc:
+            desc = "(Sin descripción)"
+
+        lines.extend(
+            [
+                f"--- listing_id={listing.id} ---",
+                f"Título: {listing.title}",
+                f"Tipo: {listing.property_type} | Zona: {listing.zone} ({listing.municipality}) | Precio: {listing.price:.0f} €/mes{sqm_part}{pct_part}",
+                f"Transporte: {transit_part}",
+                f"Descripción: {desc}",
+            ]
+        )
+
+    return "\n".join(lines)
+
+
+def evaluate_listings_gemini_batch(
+    items: list[tuple[Listing, dict[str, Any] | None, TransitInfo | None]],
+    settings: Settings,
+) -> dict[int, OpportunityEvaluation]:
+    """Evaluate a batch of listings in one Google Gemini structured JSON call."""
+    if not items:
+        return {}
+
+    from google import genai
+    from google.genai import types
+
+    pct_by_id = {
+        listing.id: compute_price_vs_zone_pct(listing, benchmark)
+        for listing, benchmark, _ in items
+    }
+    prompt = _build_gemini_batch_prompt(items)
+
+    client = genai.Client(api_key=settings.gemini_api_key)
+    response = client.models.generate_content(
+        model=settings.gemini_model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            response_mime_type="application/json",
+            response_schema=BatchOpportunityResponse,
+            temperature=0.2,
+        ),
+    )
+
+    parsed = getattr(response, "parsed", None)
+    if isinstance(parsed, BatchOpportunityResponse):
+        batch_resp = parsed
+    else:
+        raw_text = (response.text or "").strip()
+        if not raw_text:
+            raise ValueError("Gemini returned an empty batch response")
+        batch_resp = BatchOpportunityResponse.model_validate_json(raw_text)
+
+    results: dict[int, OpportunityEvaluation] = {}
+    for item in batch_resp.items:
+        if item.listing_id not in pct_by_id:
+            continue
+        pct = (
+            item.price_vs_zone_pct
+            if item.price_vs_zone_pct is not None
+            else pct_by_id[item.listing_id]
+        )
+        results[item.listing_id] = OpportunityEvaluation(
+            opportunity_score=item.opportunity_score,
+            is_seasonal=item.is_seasonal,
+            utilities_included=item.utilities_included,
+            agency_fee_mentioned=item.agency_fee_mentioned,
+            price_vs_zone_pct=pct,
+            pros=item.pros,
+            cons=item.cons,
+            summary=item.summary,
+            model_used=settings.gemini_model,
+        )
+    return results
+
+
+def _fits_coarse_profile(listing: Listing, profile: SearchProfile) -> bool:
+    """Coarse envelope check used to avoid wasting AI quota on out-of-scope listings."""
+    if not profile.enabled:
+        return False
+
+    if profile.zones:
+        allowed_zones = {z.strip().lower() for z in profile.zones if z.strip()}
+        listing_zone = (listing.zone or "").strip().lower()
+        listing_muni = (listing.municipality or "").strip().lower()
+        if listing_zone not in allowed_zones and listing_muni not in allowed_zones:
+            return False
+
+    if profile.property_types and listing.property_type not in profile.property_types:
+        return False
+
+    if profile.max_price is not None and listing.price > profile.max_price * 1.1:
+        return False
+
+    return True
+
+
+def should_send_to_gemini(
+    listing: Listing,
+    heuristic_eval: OpportunityEvaluation,
+    profiles: list[SearchProfile] | None,
+    settings: Settings,
+) -> bool:
+    """Two-phase gate deciding whether a listing warrants a Gemini API evaluation."""
+    if not settings.gemini_api_key:
+        return False
+
+    combined_text = f"{listing.title or ''} {listing.description or ''}".strip()
+    if len(combined_text) < 25:
+        return False
+
+    if heuristic_eval.opportunity_score >= settings.gemini_prefilter_min_score:
+        return True
+
+    if profiles and heuristic_eval.opportunity_score >= 40:
+        if any(_fits_coarse_profile(listing, p) for p in profiles):
+            return True
+
+    return False
+
+
+def refresh_price_vs_zone_without_ai(
     session: Session,
+    existing_eval: AIEvaluation,
     listing: Listing,
     benchmark: dict[str, Any] | None,
-    transit: TransitInfo | None,
-    settings: Settings,
 ) -> AIEvaluation:
-    """Evaluate a listing and upsert its AIEvaluation record in the database."""
-    result = evaluate_listing(listing, benchmark, transit, settings)
+    """Recompute price_vs_zone_pct locally for minor price changes (0 Gemini calls)."""
+    existing_eval.price_vs_zone_pct = compute_price_vs_zone_pct(listing, benchmark)
+    existing_eval.evaluated_at = utcnow()
+    session.flush()
+    return existing_eval
+
+
+def _save_evaluation(
+    session: Session,
+    listing_id: int,
+    result: OpportunityEvaluation,
+) -> AIEvaluation:
+    """Persist or update an AIEvaluation row for a listing."""
     now = utcnow()
 
     existing = session.execute(
-        select(AIEvaluation).where(AIEvaluation.listing_id == listing.id)
+        select(AIEvaluation).where(AIEvaluation.listing_id == listing_id)
     ).scalar_one_or_none()
 
     pros_json = json.dumps(result.pros, ensure_ascii=False)
@@ -397,7 +577,7 @@ def evaluate_and_save(
         record = existing
     else:
         record = AIEvaluation(
-            listing_id=listing.id,
+            listing_id=listing_id,
             opportunity_score=result.opportunity_score,
             is_seasonal=result.is_seasonal,
             utilities_included=result.utilities_included,
@@ -413,3 +593,95 @@ def evaluate_and_save(
 
     session.flush()
     return record
+
+
+def evaluate_and_save(
+    session: Session,
+    listing: Listing,
+    benchmark: dict[str, Any] | None,
+    transit: TransitInfo | None,
+    settings: Settings,
+) -> AIEvaluation:
+    """Evaluate a listing and upsert its AIEvaluation record in the database."""
+    result = evaluate_listing(listing, benchmark, transit, settings)
+    return _save_evaluation(session, listing.id, result)
+
+
+def evaluate_batch_and_save(
+    session: Session,
+    pending: list[tuple[Listing, dict[str, Any] | None, TransitInfo | None]],
+    settings: Settings,
+    profiles: list[SearchProfile] | None = None,
+) -> tuple[dict[int, AIEvaluation], dict[str, int]]:
+    """Run 2-phase evaluation: heuristic pre-filter -> batched Gemini with request cap.
+
+    Returns ``(eval_by_listing, stats)`` where ``stats`` tracks
+    ``gemini_requests``, ``gemini_evaluated``, and ``heuristic_evaluated``.
+    """
+    if not pending:
+        return {}, {
+            "gemini_requests": 0,
+            "gemini_evaluated": 0,
+            "heuristic_evaluated": 0,
+        }
+
+    # Phase 1: free deterministic heuristic for every pending listing.
+    heuristic_by_id: dict[int, OpportunityEvaluation] = {}
+    candidates: list[tuple[Listing, dict[str, Any] | None, TransitInfo | None]] = []
+    for listing, benchmark, transit in pending:
+        heuristic_eval = evaluate_listing_heuristic(listing, benchmark, transit)
+        heuristic_by_id[listing.id] = heuristic_eval
+        if should_send_to_gemini(listing, heuristic_eval, profiles, settings):
+            candidates.append((listing, benchmark, transit))
+
+    # Prioritize highest heuristic scores in case max_requests_per_run truncates the tail.
+    candidates.sort(
+        key=lambda item: heuristic_by_id[item[0].id].opportunity_score,
+        reverse=True,
+    )
+
+    batch_size = max(1, int(settings.gemini_batch_size))
+    max_requests = max(0, int(settings.gemini_max_requests_per_run))
+
+    gemini_by_id: dict[int, OpportunityEvaluation] = {}
+    gemini_requests = 0
+
+    for idx in range(0, len(candidates), batch_size):
+        if gemini_requests >= max_requests:
+            logger.info(
+                "Reached GEMINI_MAX_REQUESTS_PER_RUN=%d; keeping heuristic evaluations for remaining %d candidates.",
+                max_requests,
+                len(candidates) - idx,
+            )
+            break
+
+        chunk = candidates[idx : idx + batch_size]
+        gemini_requests += 1
+        try:
+            batch_results = evaluate_listings_gemini_batch(chunk, settings)
+            gemini_by_id.update(batch_results)
+        except Exception as exc:
+            logger.warning(
+                "Gemini batch evaluation failed for %d listings; keeping heuristic fallback: %s",
+                len(chunk),
+                exc,
+            )
+
+    eval_by_listing: dict[int, AIEvaluation] = {}
+    gemini_evaluated = 0
+    heuristic_evaluated = 0
+
+    for listing, _, _ in pending:
+        if listing.id in gemini_by_id:
+            final_eval = gemini_by_id[listing.id]
+            gemini_evaluated += 1
+        else:
+            final_eval = heuristic_by_id[listing.id]
+            heuristic_evaluated += 1
+        eval_by_listing[listing.id] = _save_evaluation(session, listing.id, final_eval)
+
+    return eval_by_listing, {
+        "gemini_requests": gemini_requests,
+        "gemini_evaluated": gemini_evaluated,
+        "heuristic_evaluated": heuristic_evaluated,
+    }

@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     # Google Gemini
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-2.5-flash"
+    gemini_batch_size: int = 15
+    gemini_max_requests_per_run: int = 5
+    gemini_prefilter_min_score: int = 50
 
     # Telegram
     telegram_bot_token: str | None = None

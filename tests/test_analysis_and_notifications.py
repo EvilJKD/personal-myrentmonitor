@@ -12,8 +12,11 @@ from sqlalchemy.orm import Session
 from myrentmonitor.analysis.gemini_evaluator import (
     HEURISTIC_MODEL_NAME,
     evaluate_and_save,
+    evaluate_batch_and_save,
     evaluate_listing_heuristic,
+    refresh_price_vs_zone_without_ai,
 )
+from myrentmonitor.models import AIEvaluation, OpportunityEvaluation, RawListing, SentAlert, TransitInfo
 from myrentmonitor.analysis.trends import (
     compute_daily_zone_stats,
     compute_price_vs_zone_pct,
@@ -21,7 +24,6 @@ from myrentmonitor.analysis.trends import (
 )
 from myrentmonitor.config import SearchProfile, Settings
 from myrentmonitor.db import upsert_listing
-from myrentmonitor.models import AIEvaluation, RawListing, SentAlert, TransitInfo
 from myrentmonitor.notifications.dispatcher import (
     dispatch_alerts,
     matches_search_profile,
@@ -447,3 +449,203 @@ def test_dispatch_alerts_deduplication_and_price_drop_threshold(
 
     all_alerts = db_session.scalars(select(SentAlert)).all()
     assert len(all_alerts) == 4
+
+
+def test_evaluate_batch_and_save_prefilters_batches_and_enforces_cap(
+    db_session: Session,
+    sample_raw_listing: RawListing,
+    sample_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 2 qualifying listings + 1 low-score seasonal/agency trap + 1 short-text listing
+    l1, _, _ = upsert_listing(
+        db_session,
+        sample_raw_listing.model_copy(
+            update={
+                "external_id": "batch-good-1",
+                "address": "Calle Ferrocarril 10",
+                "title": "Piso luminoso reformado junto a Metro Delicias",
+                "description": "Piso exterior con ascensor, amueblado, sin comision de agencia y gastos incluidos.",
+                "price": 850.0,
+            }
+        ),
+    )
+    l2, _, _ = upsert_listing(
+        db_session,
+        sample_raw_listing.model_copy(
+            update={
+                "external_id": "batch-good-2",
+                "address": "Calle Embajadores 40",
+                "title": "Apartamento amplio con terraza en Arganzuela",
+                "description": "Exterior con terraza, aire acondicionado, recien reformado, trato directo propietario.",
+                "price": 900.0,
+            }
+        ),
+    )
+    l3_bad, _, _ = upsert_listing(
+        db_session,
+        sample_raw_listing.model_copy(
+            update={
+                "external_id": "batch-bad-seasonal",
+                "address": "Calle Batalla del Salado 5",
+                "title": "Sotano interior de temporada",
+                "description": "Alquiler de temporada 4 meses, sotano sin ascensor, honorarios de agencia y gastos aparte.",
+                "has_elevator": False,
+                "is_furnished": False,
+                "price": 1350.0,
+                "size_sqm": 25.0,
+            }
+        ),
+    )
+    l4_short, _, _ = upsert_listing(
+        db_session,
+        sample_raw_listing.model_copy(
+            update={
+                "external_id": "batch-short",
+                "address": "Calle Tomas Breton 12",
+                "title": "Piso Madrid",
+                "description": "Alquiler.",
+                "price": 950.0,
+            }
+        ),
+    )
+    db_session.commit()
+
+    batch_calls: list[list[int]] = []
+
+    def fake_batch_call(items, settings):
+        batch_calls.append([item[0].id for item in items])
+        return {
+            item[0].id: OpportunityEvaluation(
+                opportunity_score=91,
+                is_seasonal=False,
+                utilities_included=True,
+                agency_fee_mentioned=False,
+                price_vs_zone_pct=-12.0,
+                pros=["Buen precio", "Sin comision"],
+                cons=["Ninguno relevante"],
+                summary="Evaluado en lote por Gemini.",
+                model_used=settings.gemini_model,
+            )
+            for item in items
+        }
+
+    monkeypatch.setattr(
+        "myrentmonitor.analysis.gemini_evaluator.evaluate_listings_gemini_batch",
+        fake_batch_call,
+    )
+
+    cfg = sample_settings.model_copy(
+        update={
+            "gemini_api_key": "test-key",
+            "gemini_model": "gemini-2.5-flash",
+            "gemini_batch_size": 10,
+            "gemini_max_requests_per_run": 1,
+            "gemini_prefilter_min_score": 55,
+        }
+    )
+
+    benchmark = {"zone": "Arganzuela", "avg_price": 1000.0, "median_price": 1000.0}
+    pending = [
+        (l1, benchmark, None),
+        (l2, benchmark, None),
+        (l3_bad, benchmark, None),
+        (l4_short, benchmark, None),
+    ]
+
+    results, stats = evaluate_batch_and_save(db_session, pending, cfg)
+    db_session.commit()
+
+    # Only the 2 qualifying listings were sent, and both fit in 1 batch request
+    assert len(batch_calls) == 1
+    assert set(batch_calls[0]) == {l1.id, l2.id}
+    assert stats == {
+        "gemini_requests": 1,
+        "gemini_evaluated": 2,
+        "heuristic_evaluated": 2,
+    }
+    assert results[l1.id].model_used == "gemini-2.5-flash"
+    assert results[l2.id].model_used == "gemini-2.5-flash"
+    assert results[l3_bad.id].model_used == HEURISTIC_MODEL_NAME
+    assert results[l4_short.id].model_used == HEURISTIC_MODEL_NAME
+
+    # Cap enforcement: batch_size=1 and max_requests=1 -> only 1 Gemini call, rest stay heuristic
+    cfg_capped = cfg.model_copy(
+        update={"gemini_batch_size": 1, "gemini_max_requests_per_run": 1}
+    )
+    batch_calls.clear()
+    results_capped, stats_capped = evaluate_batch_and_save(
+        db_session, [(l1, benchmark, None), (l2, benchmark, None)], cfg_capped
+    )
+    assert len(batch_calls) == 1
+    assert stats_capped == {
+        "gemini_requests": 1,
+        "gemini_evaluated": 1,
+        "heuristic_evaluated": 1,
+    }
+    models_used = {results_capped[l1.id].model_used, results_capped[l2.id].model_used}
+    assert models_used == {"gemini-2.5-flash", HEURISTIC_MODEL_NAME}
+
+
+def test_evaluate_batch_and_save_falls_back_to_heuristic_on_error(
+    db_session: Session,
+    sample_raw_listing: RawListing,
+    sample_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listing, _, _ = upsert_listing(
+        db_session,
+        sample_raw_listing.model_copy(
+            update={
+                "external_id": "batch-err-1",
+                "title": "Piso luminoso reformado junto a Metro Delicias",
+                "description": "Exterior con ascensor y sin comision de agencia para larga estancia.",
+            }
+        ),
+    )
+    db_session.commit()
+
+    def failing_batch(items, settings):
+        raise RuntimeError("429 Quota exceeded")
+
+    monkeypatch.setattr(
+        "myrentmonitor.analysis.gemini_evaluator.evaluate_listings_gemini_batch",
+        failing_batch,
+    )
+
+    cfg = sample_settings.model_copy(
+        update={"gemini_api_key": "test-key", "gemini_prefilter_min_score": 40}
+    )
+    results, stats = evaluate_batch_and_save(
+        db_session, [(listing, None, None)], cfg
+    )
+    assert stats["gemini_requests"] == 1
+    assert stats["gemini_evaluated"] == 0
+    assert stats["heuristic_evaluated"] == 1
+    assert results[listing.id].model_used == HEURISTIC_MODEL_NAME
+
+
+def test_refresh_price_vs_zone_without_ai(
+    db_session: Session,
+    sample_raw_listing: RawListing,
+) -> None:
+    listing, _, _ = upsert_listing(db_session, sample_raw_listing)
+    existing = AIEvaluation(
+        listing_id=listing.id,
+        opportunity_score=85,
+        is_seasonal=False,
+        utilities_included=True,
+        agency_fee_mentioned=False,
+        price_vs_zone_pct=-5.0,
+        summary="Evaluacion previa de Gemini.",
+        model_used="gemini-2.5-flash",
+    )
+    db_session.add(existing)
+    db_session.flush()
+
+    listing.price = 900.0
+    benchmark = {"zone": "Arganzuela", "avg_price": 1000.0, "median_price": 1000.0}
+    updated = refresh_price_vs_zone_without_ai(db_session, existing, listing, benchmark)
+
+    assert updated.model_used == "gemini-2.5-flash"
+    assert updated.price_vs_zone_pct == pytest.approx(-10.0, abs=0.1)
