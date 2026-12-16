@@ -10,7 +10,7 @@ En la versión inicial priorizamos fuentes fiables y con buena cobertura en Madr
 
 - [ ] **Habitaclia** — Cobertura complementaria en Madrid capital y corona metropolitana; requiere conector de parseo HTML o lectura de alertas por email.
 - [ ] **Yaencontre** — Agregador español con oferta adicional de estudios y 1–2 dormitorios; útil para detectar anuncios que aparecen antes o con diferente precio.
-- [ ] **Badi** *(habitaciones)* — Plataforma especializada en alquiler de habitaciones y piso compartido en Madrid; requiere gestión de API/JS dinámico o alertas de correo.
+- [x] **Badi** *(habitaciones)* — Plataforma especializada en alquiler de habitaciones y piso compartido en Madrid; implementada con `BadiConnector` (API/HTML con detección anti-bot) y soporte de alertas por email IMAP.
 - [ ] **Spotahome** *(habitaciones y estudios)* — Especializado en estancias medias/estudios verificados; importante marcar correctamente `is_seasonal` y gastos incluidos.
 - [ ] **Milanuncios** — Anuncios de particulares en Madrid y alrededores (muy útil para encontrar trato directo sin agencia, aunque requiere filtrado más estricto contra anuncios duplicados o incompletos).
 

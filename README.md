@@ -9,10 +9,10 @@ MyRentMonitor recopila anuncios de múltiples fuentes, calcula su **conectividad
 ## ✨ Qué hace MyRentMonitor
 
 - **Ingesta multi-fuente tolerante a bloqueos**:
-  - Alertas por **Email IMAP** de búsquedas guardadas en **Idealista** y **Fotocasa** (la fuente más estable y gratuita).
+  - Alertas por **Email IMAP** de búsquedas guardadas en **Idealista**, **Fotocasa** y **Badi** (la fuente más estable y gratuita).
   - **API oficial de Idealista** (OAuth2, con control automático del límite mensual gratuito).
   - **Apify** (opcional, actores de Idealista y Fotocasa).
-  - Conectores directos ligeros para **Pisos.com** y **Fotocasa** (con detección anti-bot sin romper la ejecución).
+  - Conectores directos ligeros para **Pisos.com**, **Fotocasa** y **Badi** (con detección anti-bot sin romper la ejecución).
   - **Modo Demo (`MockMadridConnector`)** con 18 anuncios realistas en Madrid y alrededores + 14 días de histórico sintético.
 - **Análisis de conectividad en transporte público (0–100)**:
   - Geocodifica direcciones con **OpenStreetMap Nominatim** (con fallback por centroides de barrios/municipios de Madrid).
@@ -125,7 +125,7 @@ Puedes ejecutar MyRentMonitor en la nube **sin pagar nada** combinando capas gra
 - **Base de datos**: PostgreSQL en **Neon** o **Supabase** (en lugar del SQLite local).
 - **IA**: **Google Gemini API** (`gemini-2.5-flash`).
 - **Alertas**: **Bot de Telegram** y/o **Gmail SMTP**.
-- **Ingesta**: Alertas por **Email IMAP** de Idealista/Fotocasa + opcionalmente **Idealista API** o **Apify**.
+- **Ingesta**: Alertas por **Email IMAP** de Idealista/Fotocasa/Badi + opcionalmente **Idealista API** o **Apify**.
 - **Automatización**: **GitHub Actions** cada 3 horas (`.github/workflows/monitor.yml`).
 - **Dashboard público/privado**: **Streamlit Community Cloud** o **Docker**.
 
@@ -162,11 +162,11 @@ cp .env.example .env
    TELEGRAM_CHAT_ID=987654321
    ```
 
-### 4. Alertas por Email IMAP (Idealista y Fotocasa — Recomendado)
+### 4. Alertas por Email IMAP (Idealista, Fotocasa y Badi — Recomendado)
 
-Esta es la forma más fiable y sin bloqueos anti-bot de ingerir anuncios nuevos de Idealista y Fotocasa:
+Esta es la forma más fiable y sin bloqueos anti-bot de ingerir anuncios nuevos de Idealista, Fotocasa y Badi:
 
-1. Crea búsquedas guardadas en **Idealista** y **Fotocasa** con alertas instantáneas a una cuenta de correo (por ejemplo, un Gmail dedicado).
+1. Crea búsquedas guardadas en **Idealista**, **Fotocasa** y **Badi** con alertas instantáneas a una cuenta de correo (por ejemplo, un Gmail dedicado).
 2. En tu cuenta de Google, activa la **Verificación en 2 pasos** y crea una **Contraseña de aplicación** (*App Password*).
 3. Activa IMAP en la configuración de Gmail y configura:
    ```env
@@ -296,7 +296,7 @@ MyRentMonitor/
 │   ├── auth/                         # Cliente Supabase Auth + modo local determinista (UUID5)
 │   ├── pipeline.py                   # Orquestador multi-usuario end-to-end y seeder demo
 │   ├── cli.py                        # CLI con Typer + Rich
-│   ├── connectors/                   # Idealista API, Email IMAP, Apify, Pisos.com, Fotocasa, Mock
+│   ├── connectors/                   # Idealista API, Email IMAP, Apify, Pisos.com, Fotocasa, Badi, Mock
 │   ├── transit/                      # Geocoder Nominatim, Overpass API y Transit Scorer
 │   ├── analysis/                     # Tendencias diarias por zona + Evaluador Gemini/Heurístico
 │   ├── notifications/                # Telegram, Email SMTP y dispatcher multi-usuario deduplicado
@@ -313,4 +313,4 @@ MyRentMonitor/
 
 ## 📌 Próximos pasos y portales adicionales
 
-Consulta [TODO.md](TODO.md) para ver los portales pospuestos intencionadamente fuera del MVP v1 (**Habitaclia**, **Yaencontre**, **Badi**, **Spotahome**, **Milanuncios**), las mejoras planificadas y una guía rápida para añadir un nuevo conector.
+Consulta [TODO.md](TODO.md) para ver los portales pospuestos intencionadamente fuera del MVP v1 (**Habitaclia**, **Yaencontre**, **Spotahome**, **Milanuncios** — **Badi** ya está integrado), las mejoras planificadas y una guía rápida para añadir un nuevo conector.

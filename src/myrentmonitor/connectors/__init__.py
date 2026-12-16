@@ -5,6 +5,11 @@ from myrentmonitor.connectors.apify_connector import (
     normalize_apify_fotocasa_item,
     normalize_apify_idealista_item,
 )
+from myrentmonitor.connectors.badi import (
+    BadiConnector,
+    parse_badi_html,
+    parse_badi_json,
+)
 from myrentmonitor.connectors.base import (
     BaseConnector,
     extract_rental_attributes,
@@ -22,6 +27,7 @@ from myrentmonitor.connectors.direct_scrapers import (
 from myrentmonitor.connectors.email_alerts import (
     EmailAlertsConnector,
     parse_alert_email,
+    parse_badi_email_html,
     parse_fotocasa_email_html,
     parse_idealista_email_html,
 )
@@ -33,6 +39,7 @@ from myrentmonitor.connectors.mock_connector import MockMadridConnector
 
 __all__ = [
     "ApifyConnector",
+    "BadiConnector",
     "BaseConnector",
     "EmailAlertsConnector",
     "FotocasaPublicConnector",
@@ -46,6 +53,9 @@ __all__ = [
     "normalize_image_urls",
     "normalize_property_type",
     "parse_alert_email",
+    "parse_badi_email_html",
+    "parse_badi_html",
+    "parse_badi_json",
     "parse_fotocasa_email_html",
     "parse_fotocasa_html",
     "parse_fotocasa_json",

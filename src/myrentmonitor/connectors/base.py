@@ -474,6 +474,7 @@ def get_enabled_connectors(
 ) -> list[BaseConnector]:
     """Return all configured connectors (plus MockMadridConnector if requested)."""
     from myrentmonitor.connectors.apify_connector import ApifyConnector
+    from myrentmonitor.connectors.badi import BadiConnector
     from myrentmonitor.connectors.direct_scrapers import (
         FotocasaPublicConnector,
         PisosComConnector,
@@ -488,6 +489,7 @@ def get_enabled_connectors(
         ApifyConnector(),
         PisosComConnector(),
         FotocasaPublicConnector(),
+        BadiConnector(),
     ]
     enabled = [conn for conn in candidates if conn.is_configured(settings)]
     if include_mock:

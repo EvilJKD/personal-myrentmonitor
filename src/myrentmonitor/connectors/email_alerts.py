@@ -35,6 +35,10 @@ _FOTOCASA_URL_RE = re.compile(
     r"https?://(?:www\.)?fotocasa\.es/[^\s\"'<>]*?(\d{6,})(?:/d|\b)",
     re.IGNORECASE,
 )
+_BADI_URL_RE = re.compile(
+    r"https?://(?:www\.)?(?:badi\.com|badiapp\.com)/(?:[a-z]{2}/)?(?:rooms|habitaciones)/([a-zA-Z0-9_-]+)",
+    re.IGNORECASE,
+)
 
 
 def _find_card_container(anchor: Tag) -> Tag:
@@ -192,6 +196,85 @@ def parse_fotocasa_email_html(html: str) -> list[RawListing]:
     return listings
 
 
+def parse_badi_email_html(html: str) -> list[RawListing]:
+    """Parse Badi alert email HTML into normalized `RawListing` objects."""
+    if not html:
+        return []
+
+    soup = BeautifulSoup(html, "html.parser")
+    listings: list[RawListing] = []
+    seen_ids: set[str] = set()
+    generic_cta_texts = {
+        "ver habitacion",
+        "ver habitación",
+        "ver anuncio",
+        "view room",
+        "see room",
+    }
+
+    for anchor in soup.find_all("a", href=True):
+        href = str(anchor["href"]).strip()
+        match = _BADI_URL_RE.search(href)
+        if not match:
+            continue
+
+        external_id = match.group(1)
+        if external_id in seen_ids:
+            continue
+
+        container = _find_card_container(anchor)
+        card_text = _clean_text(container.get_text(" ", strip=True))
+        price = extract_price(card_text)
+        if price is None:
+            continue
+
+        anchor_text = _clean_text(anchor.get_text(" ", strip=True))
+        heading = container.find(["h1", "h2", "h3", "h4", "strong", "b"])
+        heading_text = _clean_text(heading.get_text(" ", strip=True)) if heading else ""
+
+        if anchor_text.lower() in generic_cta_texts and heading_text:
+            title = heading_text
+        elif len(anchor_text) >= 10:
+            title = anchor_text
+        else:
+            title = heading_text or anchor_text
+        if not title or len(title) < 4:
+            title = f"Habitación Badi #{external_id}"
+
+        description = card_text[:1500]
+        size_sqm = extract_sqm(card_text)
+        zone, municipality = infer_zone_and_municipality(
+            f"{title} {card_text}", fallback_zone="Madrid"
+        )
+        image_urls = extract_image_urls_from_html_element(container, limit=8)
+        attrs = extract_rental_attributes(title, description, "room")
+
+        parsed_url = urlparse(match.group(0))
+        clean_url = f"{parsed_url.scheme.lower()}://{parsed_url.netloc.lower()}{parsed_url.path}"
+        seen_ids.add(external_id)
+        listings.append(
+            RawListing(
+                external_id=external_id,
+                source="email_alerts",
+                url=clean_url,
+                title=title[:500],
+                description=description,
+                property_type="room",
+                zone=zone,
+                municipality=municipality,
+                price=price,
+                size_sqm=size_sqm,
+                image_urls=image_urls,
+                is_shared=True,
+                max_roommates=attrs["max_roommates"],  # type: ignore[arg-type]
+                has_private_bathroom=attrs["has_private_bathroom"],  # type: ignore[arg-type]
+                has_terrace=attrs["has_terrace"],  # type: ignore[arg-type]
+            )
+        )
+
+    return listings
+
+
 def _decode_mime_header(value: str | None) -> str:
     if not value:
         return ""
@@ -246,6 +329,8 @@ def parse_alert_email(
         return parse_idealista_email_html(body)
     if "fotocasa" in meta or "fotocasa.es" in body.lower():
         return parse_fotocasa_email_html(body)
+    if "badi" in meta or "badi.com" in body.lower() or "badiapp.com" in body.lower():
+        return parse_badi_email_html(body)
     return []
 
 
