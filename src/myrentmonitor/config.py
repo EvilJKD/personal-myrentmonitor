@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PropertyType = Literal["room", "studio", "1br", "2br", "other"]
-AlertChannel = Literal["telegram", "email"]
+AlertChannel = Literal["telegram"]
 LivingArrangement = Literal["any", "entire_place", "shared"]
 
 
@@ -41,19 +41,6 @@ class Settings(BaseSettings):
     # Telegram
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
-
-    # Email (SMTP)
-    smtp_host: str | None = None
-    smtp_port: int = 587
-    smtp_user: str | None = None
-    smtp_password: str | None = None
-    email_to: str | None = None
-
-    # Email Alert Ingestion (IMAP - e.g. Badi alerts)
-    imap_host: str | None = None
-    imap_user: str | None = None
-    imap_password: str | None = None
-    imap_folder: str = "INBOX"
 
     # Transit & HTTP
     overpass_url: str = "https://overpass-api.de/api/interpreter"
@@ -88,7 +75,7 @@ class SearchProfile(BaseModel):
     furnished_only: bool = False
     utilities_included_only: bool = False
     notify_on_price_drop_pct: float = Field(default=5.0, ge=0.0)
-    channels: list[AlertChannel] = Field(default_factory=lambda: ["telegram", "email"])
+    channels: list[AlertChannel] = Field(default_factory=lambda: ["telegram"])
 
 
 class SearchesConfig(BaseModel):

@@ -40,7 +40,7 @@ def test_load_searches_from_repo_config() -> None:
     assert rooms_profile.property_types == ["room"]
     assert rooms_profile.exclude_seasonal is True
     assert rooms_profile.notify_on_price_drop_pct == 5.0
-    assert set(rooms_profile.channels) == {"telegram", "email"}
+    assert set(rooms_profile.channels) == {"telegram"}
 
 
 def test_save_and_reload_searches_roundtrip(

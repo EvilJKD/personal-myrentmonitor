@@ -6,10 +6,10 @@ Este documento recoge los portales pospuestos intencionadamente tras el MVP v1, 
 
 ## 🏘️ Portales pospuestos fuera del MVP v1
 
-En la versión actual nos centramos exclusivamente en **Homiii** (`HomiiiConnector` vía REST JSON) y **Badi** (`BadiConnector` + alertas IMAP), habiendo eliminado el scraping de Idealista. Los siguientes portales quedan documentados por si en el futuro se quieren añadir como nuevos `BaseConnector`:
+En la versión actual nos centramos exclusivamente en **Homiii** (`HomiiiConnector` vía REST JSON) y **Badi** (`BadiConnector`), habiendo eliminado el scraping de Idealista, la ingesta IMAP y los envíos SMTP. Los siguientes portales quedan documentados por si en el futuro se quieren añadir como nuevos `BaseConnector`:
 
 - [x] **Homiii** *(coliving y habitaciones)* — Implementado mediante `HomiiiConnector` contra su API REST pública (`/wp-json/homiii/v1/habitaciones_ver`).
-- [x] **Badi** *(habitaciones)* — Plataforma especializada en alquiler de habitaciones y piso compartido en Madrid; implementada con `BadiConnector` y soporte de alertas por email IMAP.
+- [x] **Badi** *(habitaciones)* — Plataforma especializada en alquiler de habitaciones y piso compartido en Madrid; implementada con `BadiConnector`.
 - [ ] **Habitaclia** — Cobertura complementaria en Madrid capital y corona metropolitana; requiere conector de parseo HTML o lectura de alertas por email.
 - [ ] **Yaencontre** — Agregador español con oferta adicional de estudios y 1–2 dormitorios; útil para detectar anuncios que aparecen antes o con diferente precio.
 - [ ] **Spotahome** *(habitaciones y estudios)* — Especializado en estancias medias/estudios verificados; importante marcar correctamente `is_seasonal` y gastos incluidos.

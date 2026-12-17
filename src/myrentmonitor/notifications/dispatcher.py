@@ -1,4 +1,4 @@
-"""Search profile matching and deduplicated multi-channel alert dispatching."""
+"""Search profile matching and deduplicated Telegram alert dispatching."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from myrentmonitor.models import (
     UserProfile,
     utcnow,
 )
-from myrentmonitor.notifications.email_notifier import format_email_html, send_email
 from myrentmonitor.notifications.telegram import (
     format_telegram_message,
     send_telegram_message,
@@ -156,20 +155,17 @@ def dispatch_alerts(
             alert_type = "new_listing"
 
         for channel in profile.channels:
+            if channel != "telegram":
+                continue
             if _already_sent(
                 session, listing.id, profile.id, channel, alert_type, user_id=user_id
             ):
                 continue
 
             if dry_run:
-                if channel == "telegram":
-                    _ = format_telegram_message(
-                        listing, evaluation, transit, alert_type, price_drop_pct
-                    )
-                elif channel == "email":
-                    _ = format_email_html(
-                        listing, evaluation, transit, alert_type, price_drop_pct
-                    )
+                _ = format_telegram_message(
+                    listing, evaluation, transit, alert_type, price_drop_pct
+                )
                 logger.info(
                     "[DRY-RUN] Would send %s %s alert for listing %s (profile=%s, user=%s)",
                     channel,
@@ -191,44 +187,26 @@ def dispatch_alerts(
                 continue
 
             delivered = False
-            if channel == "telegram":
-                target_chat_id = (
-                    (user_profile.telegram_chat_id or "").strip()
-                    or settings.telegram_chat_id
-                    if user_profile is not None
-                    else settings.telegram_chat_id
-                )
-                if settings.telegram_bot_token and target_chat_id:
-                    html_text = format_telegram_message(
-                        listing, evaluation, transit, alert_type, price_drop_pct
-                    )
-                    delivered = send_telegram_message(
-                        settings.telegram_bot_token,
-                        target_chat_id,
-                        html_text,
-                    )
-                else:
-                    logger.debug(
-                        "Skipping Telegram alert for listing %s: credentials not configured.",
-                        listing.id,
-                    )
-            elif channel == "email":
-                target_email = (
-                    (user_profile.notification_email or "").strip()
-                    or (user_profile.email or "").strip()
-                    or settings.email_to
-                    if user_profile is not None
-                    else settings.email_to
-                )
-                email_settings = (
-                    settings.model_copy(update={"email_to": target_email})
-                    if target_email != settings.email_to
-                    else settings
-                )
-                subject, html_body = format_email_html(
+            target_chat_id = (
+                (user_profile.telegram_chat_id or "").strip()
+                or settings.telegram_chat_id
+                if user_profile is not None
+                else settings.telegram_chat_id
+            )
+            if settings.telegram_bot_token and target_chat_id:
+                html_text = format_telegram_message(
                     listing, evaluation, transit, alert_type, price_drop_pct
                 )
-                delivered = send_email(email_settings, subject, html_body)
+                delivered = send_telegram_message(
+                    settings.telegram_bot_token,
+                    target_chat_id,
+                    html_text,
+                )
+            else:
+                logger.debug(
+                    "Skipping Telegram alert for listing %s: credentials not configured.",
+                    listing.id,
+                )
 
             if delivered:
                 alert = SentAlert(

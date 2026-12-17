@@ -178,20 +178,6 @@ def extract_sqm(text: str) -> float | None:
     return value if value > 0 else None
 
 
-def extract_rooms(text: str) -> int | None:
-    """Extract bedroom count from text like '2 hab.' or '1 dormitorio'."""
-    if not text:
-        return None
-    cleaned = strip_accents(text)
-    match = re.search(
-        r"\b(\d{1,2})\s*(?:hab(?:itacion(?:es)?|\.)?|dorm(?:itorio(?:s)?|\.)?|br|bed(?:room)?s?)\b",
-        cleaned,
-    )
-    if not match:
-        return None
-    return int(match.group(1))
-
-
 def infer_zone_and_municipality(
     text: str, fallback_zone: str = "Madrid"
 ) -> tuple[str, str]:
@@ -474,14 +460,12 @@ def get_enabled_connectors(
 ) -> list[BaseConnector]:
     """Return all configured connectors (plus MockMadridConnector if requested)."""
     from myrentmonitor.connectors.badi import BadiConnector
-    from myrentmonitor.connectors.email_alerts import EmailAlertsConnector
     from myrentmonitor.connectors.homiii import HomiiiConnector
     from myrentmonitor.connectors.mock_connector import MockMadridConnector
 
     candidates: list[BaseConnector] = [
         HomiiiConnector(),
         BadiConnector(),
-        EmailAlertsConnector(),
     ]
     enabled = [conn for conn in candidates if conn.is_configured(settings)]
     if include_mock:

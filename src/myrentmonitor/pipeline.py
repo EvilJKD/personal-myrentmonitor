@@ -64,11 +64,7 @@ def deactivate_stale_listings(
     sources_with_results: set[str],
     stale_after_hours: int = 48,
 ) -> int:
-    """Mark previously active listings from snapshot sources as inactive if not seen recently.
-
-    Incremental sources like ``email_alerts`` are not deactivated automatically here
-    because they only emit newly arrived alerts rather than full active snapshots.
-    """
+    """Mark previously active listings from snapshot sources as inactive if not seen recently."""
     eligible_sources = sources_with_results & SNAPSHOT_CONNECTORS
     if not eligible_sources:
         return 0
@@ -437,8 +433,6 @@ def seed_demo_data(
             email=demo_auth.email,
             display_name=demo_auth.display_name,
         )
-        if not demo_profile.notification_email:
-            demo_profile.notification_email = demo_auth.email
 
         if not list_user_alerts(session, demo_profile.id):
             demo_alerts = [
@@ -464,7 +458,7 @@ def seed_demo_data(
                     furnished_only=True,
                     utilities_included_only=False,
                     notify_on_price_drop_pct=5.0,
-                    channels_json=json.dumps(["telegram", "email"]),
+                    channels_json=json.dumps(["telegram"]),
                 ),
                 UserSearchAlert(
                     user_id=demo_profile.id,
@@ -496,7 +490,7 @@ def seed_demo_data(
                     furnished_only=False,
                     utilities_included_only=False,
                     notify_on_price_drop_pct=5.0,
-                    channels_json=json.dumps(["telegram", "email"]),
+                    channels_json=json.dumps(["telegram"]),
                 ),
             ]
             session.add_all(demo_alerts)

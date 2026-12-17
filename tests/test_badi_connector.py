@@ -1,4 +1,4 @@
-"""Offline unit tests for the Badi connector and Badi email alert parsing."""
+"""Offline unit tests for the Badi connector."""
 
 from __future__ import annotations
 
@@ -17,10 +17,6 @@ from myrentmonitor.connectors.badi import (
     parse_badi_json,
 )
 from myrentmonitor.connectors.base import get_enabled_connectors
-from myrentmonitor.connectors.email_alerts import (
-    parse_alert_email,
-    parse_badi_email_html,
-)
 
 
 def test_parse_badi_json() -> None:
@@ -173,75 +169,6 @@ def test_parse_badi_html_next_data_and_card_fallback() -> None:
     assert second.has_elevator is True
     assert second.is_furnished is True
     assert second.image_urls == ["https://badi.com/assets/rooms/777002.jpg"]
-
-
-def test_parse_badi_email_html_and_dispatch() -> None:
-    email_html = """
-    <html><body>
-      <table>
-        <tr><td>
-          <img src="https://cdn.badi.com/email/881234.jpg" />
-          <h3>Habitación luminosa en Malasaña</h3>
-          <p>580 €/mes · 15 m² · Piso de 3 habitaciones con baño privado y terraza</p>
-          <a href="https://badi.com/es/rooms/habitacion-malasana-881234?utm_source=alert">
-            Ver habitación
-          </a>
-        </td></tr>
-        <tr><td>
-          <a href="https://badi.com/es/rooms/habitacion-malasana-881234">Duplicado</a>
-          <p>580 €/mes</p>
-        </td></tr>
-        <tr><td>
-          <h3><a href="https://www.badiapp.com/es/habitaciones/cuarto-arganzuela-881235">
-            Habitación amplia en Arganzuela
-          </a></h3>
-          <p>490 €/mes · 12 m²</p>
-        </td></tr>
-      </table>
-    </body></html>
-    """
-
-    direct_listings = parse_badi_email_html(email_html)
-    assert len(direct_listings) == 2
-
-    first, second = direct_listings
-    assert first.external_id == "habitacion-malasana-881234"
-    assert first.source == "email_alerts"
-    assert first.url == "https://badi.com/es/rooms/habitacion-malasana-881234"
-    assert first.title == "Habitación luminosa en Malasaña"
-    assert first.property_type == "room"
-    assert first.is_shared is True
-    assert first.price == 580.0
-    assert first.size_sqm == 15.0
-    assert first.zone == "Centro"
-    assert first.municipality == "Madrid"
-    assert first.max_roommates == 3
-    assert first.has_private_bathroom is True
-    assert first.has_terrace is True
-    assert first.image_urls == ["https://cdn.badi.com/email/881234.jpg"]
-
-    assert second.external_id == "cuarto-arganzuela-881235"
-    assert second.source == "email_alerts"
-    assert second.url == "https://www.badiapp.com/es/habitaciones/cuarto-arganzuela-881235"
-    assert second.property_type == "room"
-    assert second.is_shared is True
-    assert second.price == 490.0
-    assert second.size_sqm == 12.0
-    assert second.zone == "Arganzuela"
-
-    dispatched_meta = parse_alert_email(
-        sender="alerts@badi.com",
-        subject="Nuevas habitaciones en Madrid",
-        html_body=email_html,
-    )
-    assert dispatched_meta == direct_listings
-
-    dispatched_body = parse_alert_email(
-        sender="notifications@example.com",
-        subject="Alerta diaria",
-        html_body=email_html,
-    )
-    assert dispatched_body == direct_listings
 
 
 def test_badi_connector_fetch_json_html_fallback_and_blocked(

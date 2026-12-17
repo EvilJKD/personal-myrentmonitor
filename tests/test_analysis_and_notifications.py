@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 
 from myrentmonitor.analysis.gemini_evaluator import (
     HEURISTIC_MODEL_NAME,
-    evaluate_and_save,
     evaluate_batch_and_save,
     evaluate_listing_heuristic,
     refresh_price_vs_zone_without_ai,
@@ -28,7 +27,6 @@ from myrentmonitor.notifications.dispatcher import (
     dispatch_alerts,
     matches_search_profile,
 )
-from myrentmonitor.notifications.email_notifier import format_email_html
 from myrentmonitor.notifications.telegram import format_telegram_message
 
 
@@ -134,9 +132,10 @@ def test_heuristic_evaluation_bargain_and_seasonal_trap(
     db_session.commit()
 
     benchmark = {"zone": "Arganzuela", "avg_price": 1000.0, "median_price": 1000.0}
-    saved_eval = evaluate_and_save(
-        db_session, bargain, benchmark, transit, sample_settings
+    evals, _ = evaluate_batch_and_save(
+        db_session, [(bargain, benchmark, transit)], sample_settings
     )
+    saved_eval = evals[bargain.id]
     db_session.commit()
 
     assert saved_eval.model_used == HEURISTIC_MODEL_NAME
@@ -231,7 +230,7 @@ def test_matches_search_profile_filters_seasonal_and_transit(
     assert matches_search_profile(listing, evaluation, transit, allow_seasonal) is True
 
 
-def test_telegram_and_email_formatting(
+def test_telegram_formatting(
     db_session: Session, sample_raw_listing: RawListing
 ) -> None:
     raw = sample_raw_listing.model_copy(
@@ -280,20 +279,6 @@ def test_telegram_and_email_formatting(
     )
     assert "Bajada de precio (-8.5%)" in tg_drop
 
-    # Email subject + HTML body
-    subj_new, html_new = format_email_html(listing, evaluation, transit, "new_listing")
-    assert "[MyRentMonitor]" in subj_new
-    assert "(86/100)" in subj_new
-    assert "&lt;Nuevo&gt; &amp; Luminoso" in html_new
-    assert "Transporte público (88/100)" in html_new
-    assert "Ver anuncio original" in html_new
-
-    subj_drop, html_drop = format_email_html(
-        listing, evaluation, transit, "price_drop", price_drop_pct=8.5
-    )
-    assert "Bajada -8.5%" in subj_drop
-    assert "-8.5%" in html_drop
-
 
 def test_dispatch_alerts_deduplication_and_price_drop_threshold(
     db_session: Session,
@@ -332,31 +317,18 @@ def test_dispatch_alerts_deduplication_and_price_drop_threshold(
         update={
             "telegram_bot_token": "test-bot-token",
             "telegram_chat_id": "123456",
-            "smtp_host": "smtp.example.com",
-            "smtp_user": "bot@example.com",
-            "smtp_password": "secret",
-            "email_to": "user@example.com",
         }
     )
 
     telegram_calls: list[str] = []
-    email_calls: list[str] = []
 
     def fake_send_telegram(bot_token: str, chat_id: str, html_text: str) -> bool:
         telegram_calls.append(html_text)
         return True
 
-    def fake_send_email(settings: Settings, subject: str, html_body: str) -> bool:
-        email_calls.append(subject)
-        return True
-
     monkeypatch.setattr(
         "myrentmonitor.notifications.dispatcher.send_telegram_message",
         fake_send_telegram,
-    )
-    monkeypatch.setattr(
-        "myrentmonitor.notifications.dispatcher.send_email",
-        fake_send_email,
     )
 
     # Dry-run should not send or persist SentAlert rows
@@ -369,12 +341,11 @@ def test_dispatch_alerts_deduplication_and_price_drop_threshold(
         configured_settings,
         dry_run=True,
     )
-    assert len(dry_alerts) == 2
+    assert len(dry_alerts) == 1
     assert len(telegram_calls) == 0
-    assert len(email_calls) == 0
     assert db_session.scalars(select(SentAlert)).all() == []
 
-    # First live dispatch: sends telegram + email and persists 2 SentAlert rows
+    # First live dispatch: sends telegram and persists 1 SentAlert row
     sent_1 = dispatch_alerts(
         db_session,
         listing,
@@ -385,9 +356,8 @@ def test_dispatch_alerts_deduplication_and_price_drop_threshold(
         dry_run=False,
     )
     db_session.commit()
-    assert len(sent_1) == 2
+    assert len(sent_1) == 1
     assert len(telegram_calls) == 1
-    assert len(email_calls) == 1
 
     # Second identical dispatch: deduplicated via SentAlert
     sent_2 = dispatch_alerts(
@@ -402,7 +372,6 @@ def test_dispatch_alerts_deduplication_and_price_drop_threshold(
     db_session.commit()
     assert sent_2 == []
     assert len(telegram_calls) == 1
-    assert len(email_calls) == 1
 
     # Small price drop below threshold (3.0% < 5.0%): skipped
     sent_small_drop = dispatch_alerts(
@@ -429,10 +398,9 @@ def test_dispatch_alerts_deduplication_and_price_drop_threshold(
         dry_run=False,
     )
     db_session.commit()
-    assert len(sent_drop) == 2
+    assert len(sent_drop) == 1
     assert all(a.alert_type == "price_drop" for a in sent_drop)
     assert len(telegram_calls) == 2
-    assert len(email_calls) == 2
 
     # Repeated price_drop dispatch: deduplicated
     sent_drop_dup = dispatch_alerts(
@@ -448,7 +416,7 @@ def test_dispatch_alerts_deduplication_and_price_drop_threshold(
     assert sent_drop_dup == []
 
     all_alerts = db_session.scalars(select(SentAlert)).all()
-    assert len(all_alerts) == 4
+    assert len(all_alerts) == 2
 
 
 def test_evaluate_batch_and_save_prefilters_batches_and_enforces_cap(

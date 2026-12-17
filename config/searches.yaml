@@ -19,7 +19,6 @@ searches:
     notify_on_price_drop_pct: 5.0
     channels:
       - telegram
-      - email
 
   - id: madrid_capital_studios_1br
     name: "Madrid Capital - Estudios y 1 habitacion"
@@ -42,7 +41,6 @@ searches:
     notify_on_price_drop_pct: 5.0
     channels:
       - telegram
-      - email
 
   - id: madrid_surroundings_1br_2br
     name: "Alrededores Madrid - 1 y 2 habitaciones (Metro/Cercanias)"
@@ -64,4 +62,3 @@ searches:
     notify_on_price_drop_pct: 5.0
     channels:
       - telegram
-      - email

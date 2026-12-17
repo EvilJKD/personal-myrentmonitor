@@ -58,7 +58,6 @@ LIVING_ARRANGEMENT_LABELS: dict[str, str] = {
 
 CHANNEL_LABELS: dict[str, str] = {
     "telegram": "Telegram",
-    "email": "Email",
 }
 
 MADRID_DEFAULT_ZONES: list[str] = [
@@ -559,43 +558,6 @@ def inject_custom_css() -> None:
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
         }
-        .mrm-user-box {
-            padding: 0.65rem 0.8rem;
-            border-radius: 10px;
-            border: 1px solid rgba(99, 102, 241, 0.28);
-            background: rgba(99, 102, 241, 0.06);
-            font-size: 0.84rem;
-            margin-bottom: 0.55rem;
-        }
-        .mrm-thumb-strip {
-            display: flex;
-            gap: 0.45rem;
-            margin-top: 0.55rem;
-            margin-bottom: 0.25rem;
-            overflow-x: auto;
-            padding-bottom: 0.15rem;
-        }
-        .mrm-thumb-link {
-            position: relative;
-            display: block;
-            flex: 0 0 118px;
-            height: 82px;
-            border-radius: 9px;
-            overflow: hidden;
-            border: 1px solid rgba(128, 128, 128, 0.22);
-            background: rgba(128, 128, 128, 0.08);
-            text-decoration: none;
-        }
-        .mrm-thumb-link img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            display: block;
-            transition: transform 0.2s ease;
-        }
-        .mrm-thumb-link:hover img {
-            transform: scale(1.06);
-        }
         .mrm-thumb-more {
             position: absolute;
             inset: 0;
@@ -607,26 +569,6 @@ def inject_custom_css() -> None:
             font-size: 0.95rem;
             font-weight: 700;
             letter-spacing: 0.01em;
-        }
-        .mrm-lightbox-stage {
-            width: 100%;
-            min-height: 260px;
-            max-height: 460px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background: rgba(15, 23, 42, 0.08);
-            border: 1px solid rgba(128, 128, 128, 0.22);
-            border-radius: 12px;
-            overflow: hidden;
-            margin-bottom: 0.65rem;
-        }
-        .mrm-lightbox-stage img {
-            max-width: 100%;
-            max-height: 455px;
-            object-fit: contain;
-            display: block;
-            border-radius: 8px;
         }
         /* Pure CSS fullscreen carousel lightbox triggered by clicking any thumbnail */
         .mrm-lb-overlay {
@@ -840,7 +782,6 @@ def _sync_and_store_user(
     phone_number: str | None = None,
     telegram_username: str | None = None,
     telegram_chat_id: str | None = None,
-    notification_email: str | None = None,
     monthly_budget: float | None = None,
 ) -> None:
     """Ensure the authenticated user exists in `user_profiles` and store in session."""
@@ -853,7 +794,6 @@ def _sync_and_store_user(
             phone_number=phone_number,
             telegram_username=telegram_username,
             telegram_chat_id=telegram_chat_id,
-            notification_email=notification_email,
             monthly_budget=monthly_budget,
         )
         if profile.display_name and not user.display_name:
@@ -1033,7 +973,6 @@ def render_auth_gate() -> None:
                                     phone_number=reg_phone or None,
                                     telegram_username=reg_tg_user or None,
                                     telegram_chat_id=reg_tg_chat or None,
-                                    notification_email=reg_email,
                                     monthly_budget=budget_val,
                                 )
                                 if not auth_user.access_token:
@@ -1050,7 +989,6 @@ def render_auth_gate() -> None:
                                 phone_number=reg_phone or None,
                                 telegram_username=reg_tg_user or None,
                                 telegram_chat_id=reg_tg_chat or None,
-                                notification_email=reg_email,
                                 monthly_budget=budget_val,
                             )
                             st.rerun()
@@ -1395,81 +1333,6 @@ def _build_transit_line(row: pd.Series) -> str:
         return "🧭 Sin datos de transporte público disponibles."
 
     return " &nbsp;|&nbsp; ".join(parts)
-
-
-@st.dialog("🖼️ Galería de fotos", width="large")
-def _open_photo_gallery() -> None:
-    """Native Streamlit lightbox viewer for external listing photos."""
-    modal = st.session_state.get("_gallery_modal")
-    if not isinstance(modal, dict):
-        st.info("No hay imágenes seleccionadas.")
-        return
-
-    urls: list[str] = [u for u in (modal.get("urls") or []) if isinstance(u, str) and u.strip()]
-    if not urls:
-        st.info("Este anuncio no tiene fotos disponibles.")
-        return
-
-    total = len(urls)
-    idx = int(modal.get("index", 0)) % total
-    modal["index"] = idx
-    current_url = urls[idx]
-
-    st.markdown(f"**{modal.get('title', 'Anuncio')}**")
-    zone_txt = modal.get("zone_label") or ""
-    if zone_txt:
-        st.caption(f"📍 {zone_txt}")
-
-    escaped_img = _escape(current_url)
-    st.markdown(
-        f"""
-        <div class="mrm-lightbox-stage">
-            <img src="{escaped_img}" alt="Foto {idx + 1} de {total}"
-                 onerror="this.onerror=null; this.outerHTML='<div style=&quot;padding:2rem;opacity:0.7;text-align:center;&quot;>⚠️ No se pudo cargar la imagen externa.<br/><small>Prueba a abrirla en una pestaña nueva.</small></div>';" />
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    nav_prev, nav_counter, nav_next = st.columns([1.2, 1.4, 1.2])
-    with nav_prev:
-        if st.button("◀ Anterior", use_container_width=True, disabled=(total <= 1), key="gallery_prev_btn"):
-            modal["index"] = (idx - 1) % total
-            st.rerun(scope="fragment")
-    with nav_counter:
-        st.markdown(
-            f"<div style='text-align:center; padding-top:0.42rem; font-weight:700;'>"
-            f"{idx + 1} / {total}</div>",
-            unsafe_allow_html=True,
-        )
-    with nav_next:
-        if st.button("Siguiente ▶", use_container_width=True, disabled=(total <= 1), key="gallery_next_btn"):
-            modal["index"] = (idx + 1) % total
-            st.rerun(scope="fragment")
-
-    # Quick thumbnail / photo selector when there are multiple photos
-    if total > 1:
-        max_selectors = min(total, 8)
-        sel_cols = st.columns(max_selectors)
-        for i in range(max_selectors):
-            with sel_cols[i]:
-                is_active = i == idx
-                if st.button(
-                    f"📷 {i + 1}",
-                    key=f"gallery_jump_{i}",
-                    type="primary" if is_active else "secondary",
-                    use_container_width=True,
-                ):
-                    modal["index"] = i
-                    st.rerun(scope="fragment")
-
-    st.divider()
-    link_c1, link_c2 = st.columns(2)
-    with link_c1:
-        st.link_button("🔗 Abrir imagen original", current_url, use_container_width=True)
-    with link_c2:
-        listing_url = modal.get("listing_url") or current_url
-        st.link_button("🏠 Abrir anuncio", listing_url, use_container_width=True)
 
 
 def _build_thumbnail_strip_html(
@@ -2867,29 +2730,20 @@ def render_tab_alerts(
             display_name=auth_user.display_name,
         )
         profile_telegram = profile.telegram_chat_id or ""
-        profile_notif_email = profile.notification_email or auth_user.email
         user_alerts = list_user_alerts(session, auth_user.id)
 
-    # 1. Perfil de notificaciones
-    with st.expander("📬 Perfil de notificaciones (Telegram y Email)", expanded=not bool(profile_telegram)):
+    # 1. Perfil de notificaciones (Telegram)
+    with st.expander("📬 Perfil de notificaciones (Telegram)", expanded=not bool(profile_telegram)):
         st.caption(
-            "Configura dónde quieres recibir tus avisos cuando aparezcan oportunidades o bajadas de precio."
+            "Configura tu Chat ID de Telegram para recibir avisos cuando aparezcan oportunidades o bajadas de precio."
         )
         with st.form("user_notification_profile_form"):
-            p_col1, p_col2 = st.columns(2)
-            with p_col1:
-                new_telegram_id = st.text_input(
-                    "Telegram Chat ID",
-                    value=profile_telegram,
-                    placeholder="Ej. 123456789",
-                    help="Puedes obtener tu Chat ID escribiendo a @userinfobot en Telegram.",
-                )
-            with p_col2:
-                new_notif_email = st.text_input(
-                    "Email de alertas",
-                    value=profile_notif_email,
-                    placeholder="alertas@ejemplo.com",
-                )
+            new_telegram_id = st.text_input(
+                "Telegram Chat ID",
+                value=profile_telegram,
+                placeholder="Ej. 123456789",
+                help="Puedes obtener tu Chat ID escribiendo a @userinfobot en Telegram.",
+            )
             save_profile_btn = st.form_submit_button(
                 "💾 Guardar perfil de notificaciones",
                 type="primary",
@@ -2897,22 +2751,17 @@ def render_tab_alerts(
 
         if save_profile_btn:
             clean_tg = new_telegram_id.strip() or None
-            clean_email = new_notif_email.strip().lower() or None
-            if clean_email and "@" not in clean_email:
-                st.error("Introduce un email de alertas válido.")
-            else:
-                with session_scope() as session:
-                    db_prof = session.get(UserProfile, auth_user.id)
-                    if db_prof is None:
-                        db_prof = get_or_create_user_profile(
-                            session, auth_user.id, auth_user.email, auth_user.display_name
-                        )
-                    db_prof.telegram_chat_id = clean_tg
-                    db_prof.notification_email = clean_email
-                st.session_state["_alerts_flash_msg"] = (
-                    "Perfil de notificaciones actualizado correctamente."
-                )
-                st.rerun()
+            with session_scope() as session:
+                db_prof = session.get(UserProfile, auth_user.id)
+                if db_prof is None:
+                    db_prof = get_or_create_user_profile(
+                        session, auth_user.id, auth_user.email, auth_user.display_name
+                    )
+                db_prof.telegram_chat_id = clean_tg
+            st.session_state["_alerts_flash_msg"] = (
+                "Perfil de notificaciones actualizado correctamente."
+            )
+            st.rerun()
 
     st.divider()
 
@@ -3038,8 +2887,8 @@ def render_tab_alerts(
             )
 
         alert_channels = st.multiselect(
-            "Canales de notificación",
-            options=["telegram", "email"],
+            "Canal de notificación",
+            options=["telegram"],
             default=["telegram"],
             format_func=lambda c: CHANNEL_LABELS.get(c, c),
         )
@@ -3066,7 +2915,7 @@ def render_tab_alerts(
         elif min_p_val is not None and max_p_val is not None and min_p_val > max_p_val:
             st.error("El precio mínimo no puede ser superior al precio máximo.")
         elif not alert_channels:
-            st.error("Selecciona al menos un canal de notificación (Telegram o Email).")
+            st.error("Selecciona al menos un canal de notificación (Telegram).")
         else:
             try:
                 with session_scope() as session:
@@ -3312,7 +3161,7 @@ def main() -> None:
     elif (listings_df["source"] == "mock_madrid").any():
         st.warning(
             "🧪 **Modo demostración activo:** los anuncios marcados como **DEMO** son datos simulados para probar el dashboard y sus enlaces abren la búsqueda real de esa zona. "
-            "Para cargar anuncios reales y vigentes de **Homiii** y **Badi**, ejecuta `myrentmonitor run` (y opcionalmente configura alertas IMAP de Badi en `.env`)."
+            "Para cargar anuncios reales y vigentes de **Homiii** y **Badi**, ejecuta `myrentmonitor run`."
         )
 
     saved_map = _load_user_saved_map(auth_user)

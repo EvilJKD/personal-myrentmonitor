@@ -120,7 +120,7 @@ def test_user_profile_and_search_alert_to_search_profile(db_session: Session) ->
     assert sp.furnished_only is True
     assert sp.utilities_included_only is True
     assert sp.notify_on_price_drop_pct == 6.0
-    assert sp.channels == ["telegram", "email"]
+    assert sp.channels == ["telegram"]
 
     # Invalid living_arrangement falls back safely to "any"
     fallback_sp = disabled_alert.to_search_profile()
@@ -340,7 +340,6 @@ def test_dispatch_alerts_per_user_routing_and_independent_dedup(
         display_name="Alice",
     )
     user_a.telegram_chat_id = "111111"
-    user_a.notification_email = "alice.alerts@example.com"
 
     user_b = get_or_create_user_profile(
         db_session,
@@ -349,7 +348,6 @@ def test_dispatch_alerts_per_user_routing_and_independent_dedup(
         display_name="Bob",
     )
     user_b.telegram_chat_id = "222222"
-    user_b.notification_email = None  # Should fall back to user_b.email
 
     db_session.commit()
 
@@ -360,33 +358,23 @@ def test_dispatch_alerts_per_user_routing_and_independent_dedup(
         property_types=["1br"],
         min_opportunity_score=70,
         min_transit_score=60,
-        channels=["telegram", "email"],
+        channels=["telegram"],
     )
 
     configured_settings = sample_settings.model_copy(
         update={
             "telegram_bot_token": "bot-token-test",
             "telegram_chat_id": "999999",
-            "smtp_host": "smtp.example.com",
-            "smtp_user": "sender@example.com",
-            "smtp_password": "secret",
-            "email_to": "global@example.com",
         }
     )
 
     telegram_calls: list[tuple[str, str]] = []
-    email_calls: list[str | None] = []
 
     def fake_send_telegram(token: str, chat_id: str, html_text: str) -> bool:
         telegram_calls.append((token, chat_id))
         return True
 
-    def fake_send_email(settings_arg: Settings, subject: str, html_body: str) -> bool:
-        email_calls.append(settings_arg.email_to)
-        return True
-
     monkeypatch.setattr(dispatcher, "send_telegram_message", fake_send_telegram)
-    monkeypatch.setattr(dispatcher, "send_email", fake_send_email)
 
     # 1. Dispatch for User A
     sent_a = dispatch_alerts(
@@ -398,10 +386,9 @@ def test_dispatch_alerts_per_user_routing_and_independent_dedup(
         configured_settings,
         user_profile=user_a,
     )
-    assert len(sent_a) == 2
+    assert len(sent_a) == 1
     assert {s.user_id for s in sent_a} == {"user-a"}
     assert telegram_calls == [("bot-token-test", "111111")]
-    assert email_calls == ["alice.alerts@example.com"]
 
     # 2. Dispatch for User B on the SAME listing and SAME search_id: must NOT be blocked by User A
     sent_b = dispatch_alerts(
@@ -413,10 +400,9 @@ def test_dispatch_alerts_per_user_routing_and_independent_dedup(
         configured_settings,
         user_profile=user_b,
     )
-    assert len(sent_b) == 2
+    assert len(sent_b) == 1
     assert {s.user_id for s in sent_b} == {"user-b"}
     assert telegram_calls[-1] == ("bot-token-test", "222222")
-    assert email_calls[-1] == "bob@example.com"
 
     # 3. Re-dispatch for User A: must be deduplicated (0 new alerts)
     sent_a_again = dispatch_alerts(
@@ -440,13 +426,12 @@ def test_dispatch_alerts_per_user_routing_and_independent_dedup(
         configured_settings,
         user_profile=None,
     )
-    assert len(sent_global) == 2
+    assert len(sent_global) == 1
     assert {s.user_id for s in sent_global} == {None}
     assert telegram_calls[-1] == ("bot-token-test", "999999")
-    assert email_calls[-1] == "global@example.com"
 
     total_rows = db_session.scalars(select(SentAlert)).all()
-    assert len(total_rows) == 6
+    assert len(total_rows) == 3
 
 
 # -----------------------------------------------------------------------------

@@ -113,73 +113,6 @@ def _matches_any(text: str, patterns: tuple[str, ...]) -> bool:
     return any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in patterns)
 
 
-def _build_gemini_prompt(
-    listing: Listing,
-    benchmark: dict[str, Any] | None,
-    transit: TransitInfo | None,
-    price_vs_zone_pct: float | None,
-) -> str:
-    """Build the Spanish evaluation prompt for Gemini."""
-    lines = [
-        "Evalúa el siguiente anuncio de alquiler en Madrid y devuelve una valoración estructurada:",
-        "",
-        f"- Título: {listing.title}",
-        f"- Tipo de inmueble: {listing.property_type}",
-        f"- Zona / Barrio: {listing.zone} ({listing.municipality})",
-        f"- Precio mensual: {listing.price:.0f} €/mes",
-    ]
-    if listing.size_sqm is not None:
-        ppsqm = listing.price_per_sqm or (listing.price / listing.size_sqm)
-        lines.append(f"- Superficie: {listing.size_sqm:.0f} m² ({ppsqm:.1f} €/m²)")
-    if listing.rooms is not None:
-        lines.append(f"- Habitaciones: {listing.rooms}")
-    if listing.bathrooms is not None:
-        lines.append(f"- Baños: {listing.bathrooms}")
-    if listing.floor:
-        lines.append(f"- Planta: {listing.floor}")
-    if listing.has_elevator is not None:
-        lines.append(f"- Ascensor: {'Sí' if listing.has_elevator else 'No'}")
-    if listing.is_furnished is not None:
-        lines.append(f"- Amueblado: {'Sí' if listing.is_furnished else 'No'}")
-
-    if benchmark:
-        lines.append(
-            f"- Referencia de zona ({benchmark.get('zone', listing.zone)} / {listing.property_type}): "
-            f"media {benchmark.get('avg_price', 0):.0f} €/mes, "
-            f"mediana {benchmark.get('median_price', 0):.0f} €/mes"
-        )
-    if price_vs_zone_pct is not None:
-        sign = "+" if price_vs_zone_pct > 0 else ""
-        lines.append(f"- Diferencia de precio frente a la media de la zona: {sign}{price_vs_zone_pct:.1f}%")
-
-    if transit is not None:
-        lines.append(f"- Puntuación de transporte público: {transit.transit_score}/100")
-        if transit.summary:
-            lines.append(f"- Resumen de transporte: {transit.summary}")
-    else:
-        lines.append("- Transporte público: Sin datos evaluados")
-
-    description = (listing.description or "").strip()
-    lines.extend(
-        [
-            "",
-            "Descripción del anuncio:",
-            description if description else "(Sin descripción)",
-            "",
-            "Instrucciones de análisis:",
-            "1. `is_seasonal`: true si es alquiler de temporada, estancia temporal, estudiantes o meses sueltos.",
-            "2. `utilities_included`: true si incluye gastos (agua, luz, wifi, comunidad), false si indica gastos aparte, null si no se menciona.",
-            "3. `agency_fee_mentioned`: true si menciona honorarios/comisión/mes de agencia, false si especifica sin comisión o particular directo, null si no se menciona.",
-            "4. `price_vs_zone_pct`: usa el porcentaje calculado si está disponible.",
-            "5. `opportunity_score` (0-100): pondera precio frente a la zona, características del piso, transporte público y posibles señales de alerta.",
-            "6. `pros`: lista concisa (2-4 puntos en español) de puntos fuertes.",
-            "7. `cons`: lista concisa (1-4 puntos en español) de puntos débiles o riesgos.",
-            "8. `summary`: veredicto conciso en español (1-2 frases).",
-        ]
-    )
-    return "\n".join(lines)
-
-
 def evaluate_listing_heuristic(
     listing: Listing,
     benchmark: dict[str, Any] | None = None,
@@ -315,67 +248,6 @@ def evaluate_listing_heuristic(
         summary=" ".join(summary_parts),
         model_used=HEURISTIC_MODEL_NAME,
     )
-
-
-def evaluate_listing_gemini(
-    listing: Listing,
-    benchmark: dict[str, Any] | None,
-    transit: TransitInfo | None,
-    settings: Settings,
-) -> OpportunityEvaluation:
-    """Evaluate a listing using Google Gemini structured JSON output."""
-    from google import genai
-    from google.genai import types
-
-    price_vs_zone_pct = compute_price_vs_zone_pct(listing, benchmark)
-    prompt = _build_gemini_prompt(listing, benchmark, transit, price_vs_zone_pct)
-
-    client = genai.Client(api_key=settings.gemini_api_key)
-    response = client.models.generate_content(
-        model=settings.gemini_model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            response_mime_type="application/json",
-            response_schema=OpportunityEvaluation,
-            temperature=0.2,
-        ),
-    )
-
-    parsed = getattr(response, "parsed", None)
-    if isinstance(parsed, OpportunityEvaluation):
-        evaluation = parsed
-    else:
-        raw_text = (response.text or "").strip()
-        if not raw_text:
-            raise ValueError("Gemini returned an empty response")
-        evaluation = OpportunityEvaluation.model_validate_json(raw_text)
-
-    if evaluation.price_vs_zone_pct is None and price_vs_zone_pct is not None:
-        evaluation.price_vs_zone_pct = price_vs_zone_pct
-    evaluation.model_used = settings.gemini_model
-    return evaluation
-
-
-def evaluate_listing(
-    listing: Listing,
-    benchmark: dict[str, Any] | None,
-    transit: TransitInfo | None,
-    settings: Settings,
-) -> OpportunityEvaluation:
-    """Evaluate a listing via Gemini when configured, with automatic heuristic fallback."""
-    if settings.gemini_api_key:
-        try:
-            return evaluate_listing_gemini(listing, benchmark, transit, settings)
-        except Exception as exc:
-            logger.warning(
-                "Gemini evaluation failed for listing %s (%s); falling back to heuristic: %s",
-                listing.id,
-                listing.external_id,
-                exc,
-            )
-
-    return evaluate_listing_heuristic(listing, benchmark, transit)
 
 
 def _build_gemini_batch_prompt(
@@ -593,18 +465,6 @@ def _save_evaluation(
 
     session.flush()
     return record
-
-
-def evaluate_and_save(
-    session: Session,
-    listing: Listing,
-    benchmark: dict[str, Any] | None,
-    transit: TransitInfo | None,
-    settings: Settings,
-) -> AIEvaluation:
-    """Evaluate a listing and upsert its AIEvaluation record in the database."""
-    result = evaluate_listing(listing, benchmark, transit, settings)
-    return _save_evaluation(session, listing.id, result)
 
 
 def evaluate_batch_and_save(

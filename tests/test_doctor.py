@@ -12,9 +12,7 @@ from myrentmonitor.db import init_db
 from myrentmonitor.doctor import (
     check_database,
     check_gemini,
-    check_imap,
     check_public_connectors,
-    check_smtp,
     check_supabase_auth,
     check_telegram,
     run_doctor_checks,
@@ -43,8 +41,6 @@ def test_optional_checks_return_skipped_when_unset(tmp_path: Path) -> None:
     assert check_supabase_auth(settings).status == "skipped"
     assert check_gemini(settings).status == "skipped"
     assert check_telegram(settings).status == "skipped"
-    assert check_imap(settings).status == "skipped"
-    assert check_smtp(settings).status == "skipped"
 
 
 def test_check_supabase_auth_ok_and_unauthorized() -> None:
@@ -137,7 +133,7 @@ def test_run_doctor_checks_without_public_scrapers(tmp_path: Path) -> None:
         )
         results = run_doctor_checks(settings, include_public_scrapers=False)
 
-    assert len(results) == 7
+    assert len(results) == 5
     by_service = {r.service: r for r in results}
     assert by_service["Base de datos"].status == "ok"
     assert by_service["Overpass API (Transporte)"].status == "ok"

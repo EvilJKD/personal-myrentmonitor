@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import imaplib
-import smtplib
 from typing import Literal
 
 import httpx
@@ -176,82 +174,6 @@ def check_telegram(settings: Settings) -> CheckResult:
         )
 
 
-def check_imap(settings: Settings) -> CheckResult:
-    """Verify IMAP login and mailbox folder access for alert email ingestion."""
-    if not (settings.imap_host and settings.imap_user and settings.imap_password):
-        return CheckResult(
-            service="Email IMAP",
-            status="skipped",
-            detail="IMAP no configurado",
-        )
-
-    imap: imaplib.IMAP4_SSL | None = None
-    try:
-        imap = imaplib.IMAP4_SSL(settings.imap_host, timeout=10)
-        imap.login(settings.imap_user, settings.imap_password)
-        status, _ = imap.select(settings.imap_folder, readonly=True)
-        if status != "OK":
-            return CheckResult(
-                service="Email IMAP",
-                status="fail",
-                detail=f"No se pudo seleccionar la carpeta '{settings.imap_folder}'",
-            )
-        search_status, msg_nums = imap.search(None, "UNSEEN")
-        unseen_count = (
-            len(msg_nums[0].split())
-            if search_status == "OK" and msg_nums and msg_nums[0]
-            else 0
-        )
-        return CheckResult(
-            service="Email IMAP",
-            status="ok",
-            detail=(
-                f"Login correcto en {settings.imap_host} "
-                f"(carpeta '{settings.imap_folder}', {unseen_count} sin leer)"
-            ),
-        )
-    except Exception as exc:
-        return CheckResult(
-            service="Email IMAP",
-            status="fail",
-            detail=_sanitize_error(exc, settings.imap_password),
-        )
-    finally:
-        if imap is not None:
-            try:
-                imap.logout()
-            except Exception:
-                pass
-
-
-def check_smtp(settings: Settings) -> CheckResult:
-    """Verify SMTP STARTTLS handshake and credentials for email notifications."""
-    if not (settings.smtp_host and settings.smtp_user and settings.smtp_password):
-        return CheckResult(
-            service="Email SMTP",
-            status="skipped",
-            detail="SMTP no configurado",
-        )
-
-    try:
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(settings.smtp_user, settings.smtp_password)
-        return CheckResult(
-            service="Email SMTP",
-            status="ok",
-            detail=f"Autenticación STARTTLS correcta en {settings.smtp_host}:{settings.smtp_port}",
-        )
-    except Exception as exc:
-        return CheckResult(
-            service="Email SMTP",
-            status="fail",
-            detail=_sanitize_error(exc, settings.smtp_password),
-        )
-
-
 def check_overpass(settings: Settings) -> CheckResult:
     """Verify reachability of the OpenStreetMap Overpass API status endpoint."""
     overpass_url = settings.overpass_url.strip()
@@ -345,7 +267,7 @@ def check_public_connectors(settings: Settings) -> list[CheckResult]:
                     CheckResult(
                         service="Conector Badi",
                         status="warn",
-                        detail=f"Bloqueo anti-bot detectado (HTTP {resp.status_code}); usa alertas IMAP",
+                        detail=f"Bloqueo anti-bot detectado (HTTP {resp.status_code})",
                     )
                 )
             else:
@@ -378,8 +300,6 @@ def run_doctor_checks(
         check_supabase_auth(settings),
         check_gemini(settings),
         check_telegram(settings),
-        check_imap(settings),
-        check_smtp(settings),
         check_overpass(settings),
     ]
     if include_public_scrapers:

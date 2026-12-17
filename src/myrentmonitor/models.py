@@ -334,7 +334,12 @@ class UserSearchAlert(Base):
             furnished_only=self.furnished_only,
             utilities_included_only=self.utilities_included_only,
             notify_on_price_drop_pct=self.notify_on_price_drop_pct,
-            channels=_safe_json_list(self.channels_json, default=["telegram"]),  # type: ignore[arg-type]
+            channels=[
+                c
+                for c in _safe_json_list(self.channels_json, default=["telegram"])
+                if c == "telegram"
+            ]
+            or ["telegram"],
         )
 
 

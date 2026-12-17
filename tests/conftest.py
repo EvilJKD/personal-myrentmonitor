@@ -51,13 +51,6 @@ def sample_settings(db_url: str) -> Settings:
         gemini_api_key=None,
         telegram_bot_token=None,
         telegram_chat_id=None,
-        smtp_host=None,
-        smtp_user=None,
-        smtp_password=None,
-        email_to=None,
-        imap_host=None,
-        imap_user=None,
-        imap_password=None,
     )
 
 
@@ -77,7 +70,7 @@ def sample_search_profile() -> SearchProfile:
         min_transit_score=60,
         exclude_seasonal=True,
         notify_on_price_drop_pct=5.0,
-        channels=["telegram", "email"],
+        channels=["telegram"],
     )
 
 

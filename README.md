@@ -2,7 +2,7 @@
 
 Monitor inteligente y **100 % gratuito** del mercado de alquiler en **Madrid capital y alrededores** (habitaciones, estudios y pisos de 1–2 dormitorios).
 
-MyRentMonitor recopila anuncios de múltiples fuentes, calcula su **conectividad real en transporte público** (Metro, Cercanías Renfe y autobuses EMT/interurbanos), registra el **historial de bajadas de precio**, evalúa cada vivienda como oportunidad con **Google Gemini** y envía **alertas instantáneas por Telegram y Email**, todo acompañado de un **dashboard interactivo en Streamlit + Plotly**.
+MyRentMonitor recopila anuncios de **Homiii** y **Badi**, calcula su **conectividad real en transporte público** (Metro, Cercanías Renfe y autobuses EMT/interurbanos), registra el **historial de bajadas de precio**, evalúa cada vivienda como oportunidad con **Google Gemini** y envía **alertas instantáneas por Telegram**, todo acompañado de un **dashboard interactivo en Streamlit + Plotly**.
 
 ---
 
@@ -10,7 +10,7 @@ MyRentMonitor recopila anuncios de múltiples fuentes, calcula su **conectividad
 
 - **Ingesta enfocada en Homiii y Badi**:
   - **Homiii (`HomiiiConnector`)**: consulta directa al endpoint público REST JSON (`homiii.com/wp-json/homiii/v1/habitaciones_ver`) con habitaciones y coliving en Madrid y corona metropolitana.
-  - **Badi (`BadiConnector` + alertas por Email IMAP)**: conector directo (`badi.com`) y lectura de alertas por correo IMAP sin bloqueos anti-bot.
+  - **Badi (`BadiConnector`)**: conector directo (`badi.com`) para habitaciones y pisos compartidos en Madrid.
   - **Modo Demo (`MockMadridConnector`)** con 18 anuncios realistas en Madrid y alrededores + 14 días de histórico sintético.
 - **Análisis de conectividad en transporte público (0–100)**:
   - Geocodifica direcciones con **OpenStreetMap Nominatim** (con fallback por centroides de barrios/municipios de Madrid).
@@ -27,9 +27,9 @@ MyRentMonitor recopila anuncios de múltiples fuentes, calcula su **conectividad
   - Los conectores extraen automáticamente estos atributos (desde campos estructurados de API/JSON y análisis de texto en español) junto con la galería de fotos del anuncio.
 - **Carrusel de fotos y visor lightbox interactivo**:
   - Cada tarjeta de vivienda muestra una tira horizontal de miniaturas (hasta 4 vistas previas con indicador `+N`) y un botón **`🖼️ Ver galería (N fotos)`** que abre un visor lightbox nativo con navegación *Anterior / Siguiente*, salto rápido y enlace a la imagen original (hasta 8 fotos externas deduplicadas por anuncio).
-- **Cuentas multi-usuario y alertas personalizadas por Telegram y Email**:
-  - Soporte nativo para **Supabase Auth** (registro e inicio de sesión por email/contraseña) con modo **Cuenta Local** determinista (incluyendo botón rápido *Entrar como Demo*) cuando se ejecuta en local.
-  - Cada usuario gestiona su propio perfil de notificación (`Telegram Chat ID` y `Email de alertas`) y sus alertas guardadas en base de datos (`user_profiles` y `user_search_alerts`) desde la pestaña **⚙️ Mis Alertas**, manteniendo `config/searches.yaml` como fallback global.
+- **Cuentas multi-usuario y alertas personalizadas por Telegram**:
+  - Soporte nativo para **Supabase Auth** (registro e inicio de sesión por email/contraseña) con modo **Cuenta Local** determinista (incluyendo botón rápido *Entrar con cuenta Demo*) cuando se ejecuta en local.
+  - Cada usuario gestiona su perfil de notificación (`Telegram Chat ID`) y sus alertas guardadas en base de datos (`user_profiles` y `user_search_alerts`) desde la pestaña **⚙️ Mis Alertas**, manteniendo `config/searches.yaml` como fallback global.
   - Nunca repite alertas ya enviadas (`sent_alerts` deduplica de forma independiente por usuario, anuncio, alerta y canal).
 - **Dashboard interactivo (`Streamlit` + `Plotly`)**:
   - Identidad visual propia con logo SVG, cuenta de usuario y filtros estándar en la barra lateral.
@@ -80,7 +80,7 @@ Abre `http://localhost:8501` en tu navegador y explora las oportunidades, el map
 
 ## ☁️ Despliegue gratis multi-usuario con Supabase + Streamlit Cloud + GitHub Actions
 
-Con MyRentMonitor v2 puedes desplegar una instancia **multi-usuario 100 % gratuita** donde cada persona inicia sesión con su cuenta, guarda sus propios filtros (piso completo o compartido, máximo de compañeros, baño privado, terraza, ascensor, amueblado, gastos incluidos) y recibe alertas en su propio Telegram o Email:
+Con MyRentMonitor v2 puedes desplegar una instancia **multi-usuario 100 % gratuita** donde cada persona inicia sesión con su cuenta, guarda sus propios filtros (piso completo o compartido, máximo de compañeros, baño privado, terraza, ascensor, amueblado, gastos incluidos) y recibe alertas en su propio Telegram:
 
 ### Paso 1: Crear proyecto gratuito en Supabase y aplicar `supabase/schema.sql`
 1. Crea una cuenta y un proyecto gratuito en [Supabase](https://supabase.com).
@@ -110,9 +110,9 @@ Con MyRentMonitor v2 puedes desplegar una instancia **multi-usuario 100 % gratui
 1. El repositorio ya incluye [`.github/workflows/monitor.yml`](.github/workflows/monitor.yml), programado cada 3 horas (`0 */3 * * *`) y ejecutable manualmente con `workflow_dispatch`.
 2. En tu repositorio de GitHub, ve a **Settings → Secrets and variables → Actions → New repository secret** y añade:
    - **Obligatorio**: `DATABASE_URL` (la misma cadena de conexión de Supabase).
-   - **Canales de envío**: `TELEGRAM_BOT_TOKEN` (el bot enviará mensajes al `telegram_chat_id` configurado por cada usuario en su perfil) y/o `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` (para enviar al email de cada usuario).
-   - **IA e ingesta**: `GEMINI_API_KEY` y opcionalmente `IMAP_HOST`, `IMAP_USER`, `IMAP_PASSWORD` para alertas por correo de Badi (`HomiiiConnector` y `BadiConnector` no requieren API keys).
-   - *(Opcional)* `TELEGRAM_CHAT_ID` y `EMAIL_TO` solo si también quieres recibir alertas de los perfiles globales de `config/searches.yaml`.
+   - **Canales de envío**: `TELEGRAM_BOT_TOKEN` (el bot enviará mensajes al `telegram_chat_id` configurado por cada usuario en su perfil).
+   - **IA**: `GEMINI_API_KEY` (`HomiiiConnector` y `BadiConnector` no requieren API keys).
+   - *(Opcional)* `TELEGRAM_CHAT_ID` solo si también quieres recibir alertas de los perfiles globales de `config/searches.yaml`.
 3. En la pestaña **Actions**, ejecuta manualmente **MyRentMonitor Scheduled Run** para comprobar la primera ejecución. En cada ciclo, el pipeline recopila anuncios, evalúa transporte e IA, carga todas las alertas activas de `user_search_alerts` y envía alertas personalizadas e independientes a cada usuario registrado.
 
 ---
@@ -122,8 +122,8 @@ Con MyRentMonitor v2 puedes desplegar una instancia **multi-usuario 100 % gratui
 Puedes ejecutar MyRentMonitor en la nube **sin pagar nada** combinando capas gratuitas:
 - **Base de datos**: PostgreSQL en **Neon** o **Supabase** (en lugar del SQLite local).
 - **IA**: **Google Gemini API** (`gemini-2.5-flash`).
-- **Alertas**: **Bot de Telegram** y/o **Gmail SMTP**.
-- **Ingesta**: **Homiii** (REST JSON directo) y **Badi** (conector directo + alertas por **Email IMAP**).
+- **Alertas**: **Bot de Telegram**.
+- **Ingesta**: **Homiii** (REST JSON directo) y **Badi** (conector directo).
 - **Automatización**: **GitHub Actions** cada 3 horas (`.github/workflows/monitor.yml`).
 - **Dashboard público/privado**: **Streamlit Community Cloud** o **Docker**.
 
@@ -160,22 +160,7 @@ cp .env.example .env
    TELEGRAM_CHAT_ID=987654321
    ```
 
-### 4. Alertas por Email IMAP (Badi — Opcional)
-
-Si activas alertas guardadas en **Badi** hacia un correo dedicado, `EmailAlertsConnector` leerá automáticamente los nuevos anuncios sin bloqueos anti-bot:
-
-1. Crea búsquedas guardadas en **Badi** con alertas instantáneas a una cuenta de correo (por ejemplo, un Gmail dedicado).
-2. En tu cuenta de Google, activa la **Verificación en 2 pasos** y crea una **Contraseña de aplicación** (*App Password*).
-3. Activa IMAP en la configuración de Gmail y configura:
-   ```env
-   IMAP_HOST=imap.gmail.com
-   IMAP_USER=tu_correo@gmail.com
-   IMAP_PASSWORD=xxxx xxxx xxxx xxxx
-   IMAP_FOLDER=INBOX
-   ```
-4. *(Opcional)* Para recibir también alertas salientes por email, rellena `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USER`, `SMTP_PASSWORD` y `EMAIL_TO`.
-
-### 5. Automatización con GitHub Actions
+### 4. Automatización con GitHub Actions
 
 El repositorio incluye `.github/workflows/monitor.yml`, que ejecuta `myrentmonitor run` automáticamente **cada 3 horas** (`0 */3 * * *`) y permite ejecuciones manuales (`workflow_dispatch`, incluso en modo `dry_run`).
 
@@ -183,11 +168,10 @@ El repositorio incluye `.github/workflows/monitor.yml`, que ejecuta `myrentmonit
 2. Ve a **Settings → Secrets and variables → Actions → New repository secret**.
 3. Añade los secretos necesarios:
    - Obligatorio para persistencia en la nube: `DATABASE_URL`
-   - Recomendados: `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `IMAP_HOST`, `IMAP_USER`, `IMAP_PASSWORD`
-   - Opcionales: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_TO`
+   - Recomendados: `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
 4. En la pestaña **Actions**, lanza manualmente **MyRentMonitor Scheduled Run** para verificar la primera ejecución.
 
-### 6. Despliegue del Dashboard
+### 5. Despliegue del Dashboard
 
 #### Opción A: Streamlit Community Cloud (Gratis)
 1. Conecta tu repositorio en [share.streamlit.io](https://share.streamlit.io).
@@ -211,7 +195,7 @@ docker compose --profile monitor up -d --build
 ## ⚙️ Filtros estándar, alertas por usuario y `config/searches.yaml`
 
 En la pestaña **⚙️ Mis Alertas** del dashboard, cada usuario autenticado puede:
-- Configurar su **perfil de notificaciones** (`Telegram Chat ID` y `Email de alertas`).
+- Configurar su **perfil de notificaciones** (`Telegram Chat ID`).
 - Crear, activar/desactivar y eliminar **alertas personalizadas** almacenadas en `user_search_alerts`.
 - Filtrar por todos los **filtros estándar v2**:
   - `living_arrangement`: `"any"` (todos), `"entire_place"` (piso completo / sin compartir) o `"shared"` (piso compartido / habitación).
@@ -254,12 +238,11 @@ searches:
     notify_on_price_drop_pct: 5.0
     channels:
       - telegram
-      - email
 ```
 
 Valores válidos de `property_types`: `room`, `studio`, `1br`, `2br`, `other`.  
 Valores válidos de `living_arrangement`: `any`, `entire_place`, `shared`.  
-Valores válidos de `channels`: `telegram`, `email`.
+Valores válidos de `channels`: `telegram`.
 
 ---
 
