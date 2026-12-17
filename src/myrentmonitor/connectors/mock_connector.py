@@ -39,7 +39,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-centro-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-habitacion/madrid/centro/",
+            url="https://badi.com/es/s/Madrid--Espa%C3%B1a",
             title="Habitación luminosa en piso compartido junto a Metro Tribunal",
             description=(
                 "Habitación individual exterior en piso tranquilo de 3 habitaciones en Malasaña. "
@@ -68,7 +68,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-centro-02",
             source="mock_madrid",
-            url="https://www.fotocasa.es/es/alquiler/viviendas/madrid-capital/centro/l",
+            url="https://homiii.com/alojamientos/",
             title="Estudio reformado en Lavapiés - Alquiler de temporada",
             description=(
                 "Acogedor estudio amueblado a 2 minutos de Metro Lavapiés. "
@@ -99,7 +99,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-chamberi-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-habitacion/madrid/chamberi/",
+            url="https://badi.com/es/s/Madrid--Espa%C3%B1a",
             title="Habitación amplia con balcón en Chamberí - Gastos incluidos",
             description=(
                 "Oportunidad en calle Ponzano, a 150m de Metro Ríos Rosas y Alonso Cano. "
@@ -128,7 +128,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-chamberi-02",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-viviendas/madrid/chamberi/",
+            url="https://homiii.com/alojamientos/",
             title="Piso de 1 habitación en Trafalgar junto a Metro Bilbao",
             description=(
                 "Luminoso apartamento de 1 dormitorio independiente, salón-comedor y cocina equipada. "
@@ -158,7 +158,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-arganzuela-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-viviendas/madrid/arganzuela/",
+            url="https://homiii.com/alojamientos/",
             title="Piso recién reformado de 1 habitación en Delicias - Chollo",
             description=(
                 "Excelente piso de 52 m2 junto a Metro y Cercanías Delicias. Recién reformado, "
@@ -187,7 +187,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-arganzuela-02",
             source="mock_madrid",
-            url="https://www.fotocasa.es/es/alquiler/habitaciones/madrid-capital/arganzuela/l",
+            url="https://badi.com/es/s/Madrid--Espa%C3%B1a",
             title="Habitación exterior en Legazpi cerca de Matadero",
             description=(
                 "Habitación luminosa con armario empotrado en urbanización con piscina. "
@@ -216,7 +216,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-tetuan-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-viviendas/madrid/tetuan/",
+            url="https://homiii.com/alojamientos/",
             title="Estudio moderno junto a Metro Estrecho y Cuatro Caminos",
             description=(
                 "Estudio muy bien aprovechado de 36 m2, recién pintado y con electrodomésticos nuevos. "
@@ -245,7 +245,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-tetuan-02",
             source="mock_madrid",
-            url="https://www.pisos.com/alquiler/habitaciones-madrid_capital_tetuan/",
+            url="https://badi.com/es/s/Madrid--Espa%C3%B1a",
             title="Habitación en piso reformado en Cuatro Caminos",
             description=(
                 "Habitación con cama de 135cm en piso compartido de 4 habitaciones. "
@@ -274,7 +274,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-retiro-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-viviendas/madrid/retiro/",
+            url="https://homiii.com/alojamientos/",
             title="Apartamento de 1 habitación en Ibiza a 5 min del Parque del Retiro",
             description=(
                 "Precioso piso de 1 dormitorio en calle tranquila de Ibiza. "
@@ -303,7 +303,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-retiro-02",
             source="mock_madrid",
-            url="https://www.fotocasa.es/es/alquiler/habitaciones/madrid-capital/retiro/l",
+            url="https://badi.com/es/s/Madrid--Espa%C3%B1a",
             title="Habitación en Pacífico con baño privado",
             description=(
                 "Habitación grande con baño en suite junto a Metro Pacífico (L1 y L6) y Cercanías Méndez Álvaro. "
@@ -332,7 +332,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-salamanca-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-viviendas/madrid/barrio-de-salamanca/",
+            url="https://homiii.com/alojamientos/",
             title="Estudio de lujo en Goya - Estancia temporal ejecutivos",
             description=(
                 "Estudio reformado de diseño en el corazón de Salamanca. "
@@ -362,7 +362,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-getafe-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-viviendas/getafe-madrid/",
+            url="https://homiii.com/alojamientos/",
             title="Piso de 2 habitaciones junto a Getafe Central (Cercanías C4 y MetroSur)",
             description=(
                 "Gran oportunidad en Getafe Centro: piso de 68 m2 con 2 dormitorios, terraza acristalada "
@@ -391,7 +391,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-getafe-02",
             source="mock_madrid",
-            url="https://www.pisos.com/alquiler/pisos-getafe/",
+            url="https://homiii.com/alojamientos/",
             title="Apartamento de 1 habitación en Juan de la Cierva",
             description=(
                 "Apartamento luminoso de 50 m2 cerca de Metro Juan de la Cierva y Universidad Carlos III. "
@@ -420,7 +420,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-leganes-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-viviendas/leganes-madrid/",
+            url="https://badi.com/es/s/Madrid--Espa%C3%B1a",
             title="Piso de 2 habitaciones en Leganés Centro con ascensor",
             description=(
                 "Piso exterior de 72 m2 muy bien comunicado con Cercanías Leganés (C5) y MetroSur Casa del Reloj. "
@@ -448,7 +448,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-leganes-02",
             source="mock_madrid",
-            url="https://www.fotocasa.es/es/alquiler/viviendas/leganes/todas-las-zonas/l",
+            url="https://homiii.com/alojamientos/",
             title="Estudio reformado en Zarzaquemada cerca de Cercanías",
             description=(
                 "Estudio luminoso recién reformado de 38 m2 a 5 minutos de estación de Cercanías Zarzaquemada "
@@ -477,7 +477,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-pozuelo-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-viviendas/pozuelo-de-alarcon-madrid/",
+            url="https://homiii.com/alojamientos/",
             title="Piso de 1 habitación en Pozuelo Estación junto a Cercanías",
             description=(
                 "Bonito apartamento de 55 m2 con terraza y trastero a 4 minutos andando de Cercanías Pozuelo "
@@ -505,7 +505,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-pozuelo-02",
             source="mock_madrid",
-            url="https://www.fotocasa.es/es/alquiler/viviendas/pozuelo-de-alarcon/todas-las-zonas/l",
+            url="https://homiii.com/alojamientos/",
             title="Piso de 2 dormitorios en Pozuelo Pueblo - Alquiler temporal",
             description=(
                 "Amplio piso de 2 habitaciones y 2 baños con piscina comunitaria. "
@@ -534,7 +534,7 @@ def _build_mock_listings() -> list[RawListing]:
         RawListing(
             external_id="mock-alcobendas-01",
             source="mock_madrid",
-            url="https://www.idealista.com/alquiler-viviendas/alcobendas-madrid/",
+            url="https://badi.com/es/s/Madrid--Espa%C3%B1a",
             title="Piso de 2 habitaciones en Alcobendas junto a Metro Marqués de la Valdavia",
             description=(
                 "Luminoso piso de 66 m2 con 2 dormitorios, ascensor y aire acondicionado. "

@@ -103,7 +103,7 @@ def test_assess_listing_transit_uses_mocked_overpass_and_hits_cache(
     # Second listing in the same 0.001-deg spatial grid cell ("40.400,-3.694")
     second_raw = sample_raw_listing.model_copy(
         update={
-            "external_id": "idealista-100002",
+            "external_id": "homiii-100002",
             "address": "Paseo de las Delicias 72",
             "latitude": 40.4002,
             "longitude": -3.6938,

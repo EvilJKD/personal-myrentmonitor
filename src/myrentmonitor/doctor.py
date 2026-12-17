@@ -12,7 +12,8 @@ from sqlalchemy import inspect, text
 
 from myrentmonitor.auth import SupabaseAuthClient
 from myrentmonitor.config import Settings
-from myrentmonitor.connectors.direct_scrapers import _is_blocked_response, _polite_headers
+from myrentmonitor.connectors.badi import _is_blocked_response, _polite_headers
+from myrentmonitor.connectors.homiii import HOMIII_API_URL
 from myrentmonitor.db import get_engine
 
 CheckStatus = Literal["ok", "warn", "fail", "skipped"]
@@ -251,53 +252,6 @@ def check_smtp(settings: Settings) -> CheckResult:
         )
 
 
-def check_scrapingbee(settings: Settings) -> CheckResult:
-    """Verify ScrapingBee API key and remaining credits (0 credits consumed)."""
-    api_key = (settings.scrapingbee_api_key or "").strip()
-    if not api_key:
-        return CheckResult(
-            service="ScrapingBee (Idealista)",
-            status="skipped",
-            detail="Sin SCRAPINGBEE_API_KEY",
-        )
-
-    url = "https://app.scrapingbee.com/api/v1/usage"
-    try:
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.get(url, params={"api_key": api_key})
-        if resp.status_code == 200:
-            data = resp.json()
-            max_credits = data.get("max_api_credit")
-            used_credits = data.get("used_api_credit")
-            if max_credits is not None and used_credits is not None:
-                remaining = int(max_credits) - int(used_credits)
-                credit_info = f"créditos restantes: {remaining}/{int(max_credits)}"
-            else:
-                credit_info = "clave válida"
-            return CheckResult(
-                service="ScrapingBee (Idealista)",
-                status="ok",
-                detail=f"Conectado ({credit_info})",
-            )
-        if resp.status_code in (401, 403):
-            return CheckResult(
-                service="ScrapingBee (Idealista)",
-                status="fail",
-                detail=f"API key inválida o rechazada (HTTP {resp.status_code})",
-            )
-        return CheckResult(
-            service="ScrapingBee (Idealista)",
-            status="fail",
-            detail=f"Respuesta inesperada de ScrapingBee (HTTP {resp.status_code})",
-        )
-    except Exception as exc:
-        return CheckResult(
-            service="ScrapingBee (Idealista)",
-            status="fail",
-            detail=_sanitize_error(exc, api_key),
-        )
-
-
 def check_overpass(settings: Settings) -> CheckResult:
     """Verify reachability of the OpenStreetMap Overpass API status endpoint."""
     overpass_url = settings.overpass_url.strip()
@@ -335,62 +289,81 @@ def check_overpass(settings: Settings) -> CheckResult:
 
 
 def check_public_connectors(settings: Settings) -> list[CheckResult]:
-    """Probe public HTTP reachability for Badi, Pisos.com, and Fotocasa."""
-    probes = [
-        (
-            "Conector Badi",
-            "https://badi.com/es/s/Madrid--Espa%C3%B1a",
-        ),
-        (
-            "Conector Pisos.com",
-            "https://www.pisos.com/alquiler/pisos-madrid_capital_zona_urbana/",
-        ),
-        (
-            "Conector Fotocasa",
-            "https://www.fotocasa.es/es/alquiler/viviendas/madrid-capital/todas-las-zonas/l",
-        ),
-    ]
-    headers = _polite_headers(settings)
+    """Probe public HTTP reachability for Homiii and Badi."""
+    headers = _polite_headers(
+        settings,
+        "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    )
     results: list[CheckResult] = []
 
-    with httpx.Client(timeout=10.0, follow_redirects=True, headers=headers) as client:
-        for service_name, url in probes:
-            try:
-                resp = client.get(url)
-                if resp.status_code == 200 and not _is_blocked_response(
-                    resp.status_code, resp.text
-                ):
-                    results.append(
-                        CheckResult(
-                            service=service_name,
-                            status="ok",
-                            detail="Accesible sin bloqueo anti-bot (HTTP 200)",
-                        )
-                    )
-                elif _is_blocked_response(resp.status_code, resp.text):
-                    results.append(
-                        CheckResult(
-                            service=service_name,
-                            status="warn",
-                            detail=f"Bloqueo anti-bot detectado (HTTP {resp.status_code}); usa alertas IMAP o Apify",
-                        )
-                    )
-                else:
-                    results.append(
-                        CheckResult(
-                            service=service_name,
-                            status="warn",
-                            detail=f"Respuesta HTTP {resp.status_code}",
-                        )
-                    )
-            except Exception as exc:
+    with httpx.Client(timeout=15.0, follow_redirects=True, headers=headers) as client:
+        # 1. Homiii public REST JSON API
+        try:
+            resp = client.get(HOMIII_API_URL)
+            if resp.status_code == 200:
+                payload = resp.json()
+                count = len(payload) if isinstance(payload, list) else 0
                 results.append(
                     CheckResult(
-                        service=service_name,
-                        status="warn",
-                        detail=f"No accesible ({_sanitize_error(exc)})",
+                        service="Conector Homiii",
+                        status="ok",
+                        detail=f"Accesible ({count} habitaciones activas en JSON)",
                     )
                 )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Homiii",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Homiii",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 2. Badi public search page
+        try:
+            resp = client.get("https://badi.com/es/s/Madrid--Espa%C3%B1a")
+            if resp.status_code == 200 and not _is_blocked_response(
+                resp.status_code, resp.text
+            ):
+                results.append(
+                    CheckResult(
+                        service="Conector Badi",
+                        status="ok",
+                        detail="Accesible sin bloqueo anti-bot (HTTP 200)",
+                    )
+                )
+            elif _is_blocked_response(resp.status_code, resp.text):
+                results.append(
+                    CheckResult(
+                        service="Conector Badi",
+                        status="warn",
+                        detail=f"Bloqueo anti-bot detectado (HTTP {resp.status_code}); usa alertas IMAP",
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Badi",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Badi",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
 
     return results
 
@@ -404,7 +377,6 @@ def run_doctor_checks(
         check_database(settings),
         check_supabase_auth(settings),
         check_gemini(settings),
-        check_scrapingbee(settings),
         check_telegram(settings),
         check_imap(settings),
         check_smtp(settings),

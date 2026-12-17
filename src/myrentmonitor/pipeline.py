@@ -56,14 +56,7 @@ def _load_searches_safe(config_path: str | Path) -> SearchesConfig:
     return load_searches(path)
 
 
-SNAPSHOT_CONNECTORS = {
-    "idealista_api",
-    "scrapingbee_idealista",
-    "apify",
-    "pisos_com",
-    "fotocasa",
-    "badi",
-}
+SNAPSHOT_CONNECTORS = {"homiii", "badi"}
 
 
 def deactivate_stale_listings(

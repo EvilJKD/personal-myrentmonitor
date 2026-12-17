@@ -6,11 +6,12 @@ Este documento recoge los portales pospuestos intencionadamente tras el MVP v1, 
 
 ## 🏘️ Portales pospuestos fuera del MVP v1
 
-En la versión inicial priorizamos fuentes fiables y con buena cobertura en Madrid (Idealista vía Email IMAP/API/Apify, Fotocasa vía Email IMAP/Apify/directo y Pisos.com). Los siguientes portales se han dejado preparados para incorporarse progresivamente como nuevos `BaseConnector`:
+En la versión actual nos centramos exclusivamente en **Homiii** (`HomiiiConnector` vía REST JSON) y **Badi** (`BadiConnector` + alertas IMAP), habiendo eliminado el scraping de Idealista. Los siguientes portales quedan documentados por si en el futuro se quieren añadir como nuevos `BaseConnector`:
 
+- [x] **Homiii** *(coliving y habitaciones)* — Implementado mediante `HomiiiConnector` contra su API REST pública (`/wp-json/homiii/v1/habitaciones_ver`).
+- [x] **Badi** *(habitaciones)* — Plataforma especializada en alquiler de habitaciones y piso compartido en Madrid; implementada con `BadiConnector` y soporte de alertas por email IMAP.
 - [ ] **Habitaclia** — Cobertura complementaria en Madrid capital y corona metropolitana; requiere conector de parseo HTML o lectura de alertas por email.
 - [ ] **Yaencontre** — Agregador español con oferta adicional de estudios y 1–2 dormitorios; útil para detectar anuncios que aparecen antes o con diferente precio.
-- [x] **Badi** *(habitaciones)* — Plataforma especializada en alquiler de habitaciones y piso compartido en Madrid; implementada con `BadiConnector` (API/HTML con detección anti-bot) y soporte de alertas por email IMAP.
 - [ ] **Spotahome** *(habitaciones y estudios)* — Especializado en estancias medias/estudios verificados; importante marcar correctamente `is_seasonal` y gastos incluidos.
 - [ ] **Milanuncios** — Anuncios de particulares en Madrid y alrededores (muy útil para encontrar trato directo sin agencia, aunque requiere filtrado más estricto contra anuncios duplicados o incompletos).
 

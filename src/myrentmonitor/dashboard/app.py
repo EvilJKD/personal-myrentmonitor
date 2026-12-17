@@ -3312,7 +3312,7 @@ def main() -> None:
     elif (listings_df["source"] == "mock_madrid").any():
         st.warning(
             "🧪 **Modo demostración activo:** los anuncios marcados como **DEMO** son datos simulados para probar el dashboard y sus enlaces abren la búsqueda real de esa zona. "
-            "Para cargar anuncios reales y vigentes, configura tus credenciales en `.env` (por ejemplo, alertas por Email IMAP, Idealista API o Apify) y ejecuta `myrentmonitor run`."
+            "Para cargar anuncios reales y vigentes de **Homiii** y **Badi**, ejecuta `myrentmonitor run` (y opcionalmente configura alertas IMAP de Badi en `.env`)."
         )
 
     saved_map = _load_user_saved_map(auth_user)

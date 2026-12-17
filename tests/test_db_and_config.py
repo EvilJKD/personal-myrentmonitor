@@ -107,9 +107,9 @@ def test_upsert_listing_deduplication_same_price_and_cross_source(
     # Same listing reported by another source with identical address/size/rooms/floor
     cross_source = sample_raw_listing.model_copy(
         update={
-            "external_id": "fotocasa-999999",
-            "source": "fotocasa_public",
-            "url": "https://www.fotocasa.es/es/alquiler/vivienda/madrid/999999/d",
+            "external_id": "badi-999999",
+            "source": "badi",
+            "url": "https://badi.com/es/rooms/999999",
         }
     )
     second, is_new_2, drop_2 = upsert_listing(db_session, cross_source)

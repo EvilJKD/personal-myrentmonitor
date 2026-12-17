@@ -55,12 +55,9 @@ def sample_settings(db_url: str) -> Settings:
         smtp_user=None,
         smtp_password=None,
         email_to=None,
-        idealista_api_key=None,
-        idealista_api_secret=None,
         imap_host=None,
         imap_user=None,
         imap_password=None,
-        apify_token=None,
     )
 
 
@@ -88,9 +85,9 @@ def sample_search_profile() -> SearchProfile:
 def sample_raw_listing() -> RawListing:
     """Return a single realistic Madrid RawListing."""
     return RawListing(
-        external_id="idealista-100001",
-        source="idealista_api",
-        url="https://www.idealista.com/inmueble/100001/",
+        external_id="homiii-100001",
+        source="homiii",
+        url="https://homiii.com/alojamiento/100001",
         title="Piso recién reformado de 1 habitación en Arganzuela junto a Metro Delicias",
         description=(
             "Piso exterior y luminoso de 50 m2 a 3 minutos del Metro Delicias (L3) y "
@@ -119,7 +116,7 @@ def sample_raw_listings() -> list[RawListing]:
         RawListing(
             external_id="test-01",
             source="mock_madrid",
-            url="https://www.idealista.com/inmueble/200001/",
+            url="https://badi.com/es/rooms/200001",
             title="Habitación luminosa en Chamberí con gastos incluidos",
             description="Habitación exterior en piso compartido junto a Metro Bilbao. Sin comisión.",
             property_type="room",
@@ -139,7 +136,7 @@ def sample_raw_listings() -> list[RawListing]:
         RawListing(
             external_id="test-02",
             source="mock_madrid",
-            url="https://www.idealista.com/inmueble/200002/",
+            url="https://homiii.com/alojamiento/200002",
             title="Estudio reformado en Centro - Alquiler de temporada",
             description=(
                 "Estudio amueblado en Lavapiés. Alquiler de temporada máximo 11 meses. "
@@ -162,7 +159,7 @@ def sample_raw_listings() -> list[RawListing]:
         RawListing(
             external_id="test-03",
             source="mock_madrid",
-            url="https://www.idealista.com/inmueble/200003/",
+            url="https://homiii.com/alojamiento/200003",
             title="Piso de 2 habitaciones en Getafe Central",
             description="Piso exterior junto a Cercanías Getafe Central y MetroSur. Trato directo propietario.",
             property_type="2br",

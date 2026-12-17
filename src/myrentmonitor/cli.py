@@ -262,7 +262,7 @@ def doctor_command(
     skip_scrapers: bool = typer.Option(
         False,
         "--skip-scrapers",
-        help="Omite la comprobación HTTP directa a Badi, Pisos.com y Fotocasa.",
+        help="Omite la comprobación HTTP directa a Homiii y Badi.",
     ),
 ) -> None:
     """Comprueba en vivo credenciales, base de datos, APIs y conectores configurados."""

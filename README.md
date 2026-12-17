@@ -8,11 +8,9 @@ MyRentMonitor recopila anuncios de múltiples fuentes, calcula su **conectividad
 
 ## ✨ Qué hace MyRentMonitor
 
-- **Ingesta multi-fuente tolerante a bloqueos**:
-  - Alertas por **Email IMAP** de búsquedas guardadas en **Idealista**, **Fotocasa** y **Badi** (la fuente más estable y gratuita).
-  - **API oficial de Idealista** (OAuth2, con control automático del límite mensual gratuito).
-  - **Apify** (opcional, actores de Idealista y Fotocasa).
-  - Conectores directos ligeros para **Pisos.com**, **Fotocasa** y **Badi** (con detección anti-bot sin romper la ejecución).
+- **Ingesta enfocada en Homiii y Badi**:
+  - **Homiii (`HomiiiConnector`)**: consulta directa al endpoint público REST JSON (`homiii.com/wp-json/homiii/v1/habitaciones_ver`) con habitaciones y coliving en Madrid y corona metropolitana.
+  - **Badi (`BadiConnector` + alertas por Email IMAP)**: conector directo (`badi.com`) y lectura de alertas por correo IMAP sin bloqueos anti-bot.
   - **Modo Demo (`MockMadridConnector`)** con 18 anuncios realistas en Madrid y alrededores + 14 días de histórico sintético.
 - **Análisis de conectividad en transporte público (0–100)**:
   - Geocodifica direcciones con **OpenStreetMap Nominatim** (con fallback por centroides de barrios/municipios de Madrid).
@@ -113,7 +111,7 @@ Con MyRentMonitor v2 puedes desplegar una instancia **multi-usuario 100 % gratui
 2. En tu repositorio de GitHub, ve a **Settings → Secrets and variables → Actions → New repository secret** y añade:
    - **Obligatorio**: `DATABASE_URL` (la misma cadena de conexión de Supabase).
    - **Canales de envío**: `TELEGRAM_BOT_TOKEN` (el bot enviará mensajes al `telegram_chat_id` configurado por cada usuario en su perfil) y/o `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` (para enviar al email de cada usuario).
-   - **IA e ingesta**: `GEMINI_API_KEY`, `IMAP_HOST`, `IMAP_USER`, `IMAP_PASSWORD` (y opcionalmente `IDEALISTA_API_KEY`, `IDEALISTA_API_SECRET`, `APIFY_TOKEN`, etc.).
+   - **IA e ingesta**: `GEMINI_API_KEY` y opcionalmente `IMAP_HOST`, `IMAP_USER`, `IMAP_PASSWORD` para alertas por correo de Badi (`HomiiiConnector` y `BadiConnector` no requieren API keys).
    - *(Opcional)* `TELEGRAM_CHAT_ID` y `EMAIL_TO` solo si también quieres recibir alertas de los perfiles globales de `config/searches.yaml`.
 3. En la pestaña **Actions**, ejecuta manualmente **MyRentMonitor Scheduled Run** para comprobar la primera ejecución. En cada ciclo, el pipeline recopila anuncios, evalúa transporte e IA, carga todas las alertas activas de `user_search_alerts` y envía alertas personalizadas e independientes a cada usuario registrado.
 
@@ -125,7 +123,7 @@ Puedes ejecutar MyRentMonitor en la nube **sin pagar nada** combinando capas gra
 - **Base de datos**: PostgreSQL en **Neon** o **Supabase** (en lugar del SQLite local).
 - **IA**: **Google Gemini API** (`gemini-2.5-flash`).
 - **Alertas**: **Bot de Telegram** y/o **Gmail SMTP**.
-- **Ingesta**: Alertas por **Email IMAP** de Idealista/Fotocasa/Badi + opcionalmente **Idealista API**, **ScrapingBee (Idealista)** o **Apify**.
+- **Ingesta**: **Homiii** (REST JSON directo) y **Badi** (conector directo + alertas por **Email IMAP**).
 - **Automatización**: **GitHub Actions** cada 3 horas (`.github/workflows/monitor.yml`).
 - **Dashboard público/privado**: **Streamlit Community Cloud** o **Docker**.
 
@@ -162,11 +160,11 @@ cp .env.example .env
    TELEGRAM_CHAT_ID=987654321
    ```
 
-### 4. Alertas por Email IMAP (Idealista, Fotocasa y Badi — Recomendado)
+### 4. Alertas por Email IMAP (Badi — Opcional)
 
-Esta es la forma más fiable y sin bloqueos anti-bot de ingerir anuncios nuevos de Idealista, Fotocasa y Badi:
+Si activas alertas guardadas en **Badi** hacia un correo dedicado, `EmailAlertsConnector` leerá automáticamente los nuevos anuncios sin bloqueos anti-bot:
 
-1. Crea búsquedas guardadas en **Idealista**, **Fotocasa** y **Badi** con alertas instantáneas a una cuenta de correo (por ejemplo, un Gmail dedicado).
+1. Crea búsquedas guardadas en **Badi** con alertas instantáneas a una cuenta de correo (por ejemplo, un Gmail dedicado).
 2. En tu cuenta de Google, activa la **Verificación en 2 pasos** y crea una **Contraseña de aplicación** (*App Password*).
 3. Activa IMAP en la configuración de Gmail y configura:
    ```env
@@ -177,30 +175,7 @@ Esta es la forma más fiable y sin bloqueos anti-bot de ingerir anuncios nuevos 
    ```
 4. *(Opcional)* Para recibir también alertas salientes por email, rellena `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USER`, `SMTP_PASSWORD` y `EMAIL_TO`.
 
-### 5. Idealista API oficial (Opcional)
-
-1. Solicita acceso a la API oficial de Idealista (`https://developers.idealista.com/access-request`, capa gratuita de 100 peticiones/mes).
-2. Configura `IDEALISTA_API_KEY` y `IDEALISTA_API_SECRET`. El conector controla automáticamente el consumo mensual para no exceder la cuota.
-
-### 6. Apify y ScrapingBee para Idealista (Opcional)
-
-Si deseas complementar con actores de Apify, añade:
-```env
-APIFY_TOKEN=apify_api_...
-APIFY_IDEALISTA_ACTOR=usuario~idealista-actor
-APIFY_FOTOCASA_ACTOR=usuario~fotocasa-actor
-```
-
-También puedes usar **ScrapingBee** (`scrapingbee_idealista`) para extraer anuncios de Idealista con renderizado JS y proxy español:
-```env
-SCRAPINGBEE_API_KEY=tu_api_key_scrapingbee
-SCRAPINGBEE_RENDER_JS=true
-SCRAPINGBEE_PREMIUM_PROXY=false
-SCRAPINGBEE_COUNTRY_CODE=es
-SCRAPINGBEE_MAX_PAGES=2
-```
-
-### 7. Automatización con GitHub Actions
+### 5. Automatización con GitHub Actions
 
 El repositorio incluye `.github/workflows/monitor.yml`, que ejecuta `myrentmonitor run` automáticamente **cada 3 horas** (`0 */3 * * *`) y permite ejecuciones manuales (`workflow_dispatch`, incluso en modo `dry_run`).
 
@@ -209,10 +184,10 @@ El repositorio incluye `.github/workflows/monitor.yml`, que ejecuta `myrentmonit
 3. Añade los secretos necesarios:
    - Obligatorio para persistencia en la nube: `DATABASE_URL`
    - Recomendados: `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `IMAP_HOST`, `IMAP_USER`, `IMAP_PASSWORD`
-   - Opcionales: `IDEALISTA_API_KEY`, `IDEALISTA_API_SECRET`, `SCRAPINGBEE_API_KEY`, `SCRAPINGBEE_PREMIUM_PROXY`, `SCRAPINGBEE_MAX_PAGES`, `APIFY_TOKEN`, `APIFY_IDEALISTA_ACTOR`, `APIFY_FOTOCASA_ACTOR`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_TO`
+   - Opcionales: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_TO`
 4. En la pestaña **Actions**, lanza manualmente **MyRentMonitor Scheduled Run** para verificar la primera ejecución.
 
-### 8. Despliegue del Dashboard
+### 6. Despliegue del Dashboard
 
 #### Opción A: Streamlit Community Cloud (Gratis)
 1. Conecta tu repositorio en [share.streamlit.io](https://share.streamlit.io).

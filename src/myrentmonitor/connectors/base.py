@@ -473,27 +473,15 @@ def get_enabled_connectors(
     settings: Settings, include_mock: bool = False
 ) -> list[BaseConnector]:
     """Return all configured connectors (plus MockMadridConnector if requested)."""
-    from myrentmonitor.connectors.apify_connector import ApifyConnector
     from myrentmonitor.connectors.badi import BadiConnector
-    from myrentmonitor.connectors.direct_scrapers import (
-        FotocasaPublicConnector,
-        PisosComConnector,
-    )
     from myrentmonitor.connectors.email_alerts import EmailAlertsConnector
-    from myrentmonitor.connectors.idealista_api import IdealistaApiConnector
+    from myrentmonitor.connectors.homiii import HomiiiConnector
     from myrentmonitor.connectors.mock_connector import MockMadridConnector
-    from myrentmonitor.connectors.scrapingbee_idealista import (
-        ScrapingBeeIdealistaConnector,
-    )
 
     candidates: list[BaseConnector] = [
-        IdealistaApiConnector(),
-        EmailAlertsConnector(),
-        ScrapingBeeIdealistaConnector(),
-        ApifyConnector(),
-        PisosComConnector(),
-        FotocasaPublicConnector(),
+        HomiiiConnector(),
         BadiConnector(),
+        EmailAlertsConnector(),
     ]
     enabled = [conn for conn in candidates if conn.is_configured(settings)]
     if include_mock:
