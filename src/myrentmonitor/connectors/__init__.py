@@ -2,8 +2,10 @@
 
 from myrentmonitor.connectors.badi import (
     BadiConnector,
-    parse_badi_html,
-    parse_badi_json,
+    extract_badi_guest_token,
+    parse_badi_room_detail,
+    parse_badi_search_card,
+    parse_badi_search_response,
 )
 from myrentmonitor.connectors.base import (
     BaseConnector,
@@ -23,11 +25,13 @@ __all__ = [
     "BaseConnector",
     "HomiiiConnector",
     "MockMadridConnector",
+    "extract_badi_guest_token",
     "extract_rental_attributes",
     "get_enabled_connectors",
     "normalize_image_urls",
     "normalize_property_type",
-    "parse_badi_html",
-    "parse_badi_json",
+    "parse_badi_room_detail",
+    "parse_badi_search_card",
+    "parse_badi_search_response",
     "parse_homiii_json",
 ]

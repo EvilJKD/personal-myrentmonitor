@@ -10,7 +10,15 @@ from sqlalchemy import inspect, text
 
 from myrentmonitor.auth import SupabaseAuthClient
 from myrentmonitor.config import Settings
-from myrentmonitor.connectors.badi import _is_blocked_response, _polite_headers
+from myrentmonitor.connectors.badi import (
+    _BADI_API_URL,
+    _BADI_BOOTSTRAP_URL,
+    _MADRID_BOUNDS_PARAMS,
+    _is_blocked_response,
+    _polite_headers,
+    extract_badi_guest_token,
+    parse_badi_search_response,
+)
 from myrentmonitor.connectors.homiii import HOMIII_API_URL
 from myrentmonitor.db import get_engine
 
@@ -249,20 +257,10 @@ def check_public_connectors(settings: Settings) -> list[CheckResult]:
                 )
             )
 
-        # 2. Badi public search page
+        # 2. Badi guest token bootstrap + JSON search API
         try:
-            resp = client.get("https://badi.com/es/s/Madrid--Espa%C3%B1a")
-            if resp.status_code == 200 and not _is_blocked_response(
-                resp.status_code, resp.text
-            ):
-                results.append(
-                    CheckResult(
-                        service="Conector Badi",
-                        status="ok",
-                        detail="Accesible sin bloqueo anti-bot (HTTP 200)",
-                    )
-                )
-            elif _is_blocked_response(resp.status_code, resp.text):
+            resp = client.get(_BADI_BOOTSTRAP_URL)
+            if _is_blocked_response(resp.status_code, resp.text):
                 results.append(
                     CheckResult(
                         service="Conector Badi",
@@ -270,7 +268,7 @@ def check_public_connectors(settings: Settings) -> list[CheckResult]:
                         detail=f"Bloqueo anti-bot detectado (HTTP {resp.status_code})",
                     )
                 )
-            else:
+            elif resp.status_code != 200:
                 results.append(
                     CheckResult(
                         service="Conector Badi",
@@ -278,6 +276,42 @@ def check_public_connectors(settings: Settings) -> list[CheckResult]:
                         detail=f"Respuesta HTTP {resp.status_code}",
                     )
                 )
+            else:
+                guest_token, _ = extract_badi_guest_token(resp.text)
+                if not guest_token:
+                    results.append(
+                        CheckResult(
+                            service="Conector Badi",
+                            status="warn",
+                            detail="Página accesible pero sin token invitado en $REACTBASE_STATE",
+                        )
+                    )
+                else:
+                    api_resp = client.get(
+                        _BADI_API_URL,
+                        params=_MADRID_BOUNDS_PARAMS,
+                        headers={
+                            **_polite_headers(settings, "application/json"),
+                            "Authorization": f"Bearer {guest_token}",
+                        },
+                    )
+                    if api_resp.status_code == 200:
+                        cards, _ = parse_badi_search_response(api_resp.json())
+                        results.append(
+                            CheckResult(
+                                service="Conector Badi",
+                                status="ok",
+                                detail=f"API JSON accesible ({len(cards)} anuncios en 1ª página de Madrid)",
+                            )
+                        )
+                    else:
+                        results.append(
+                            CheckResult(
+                                service="Conector Badi",
+                                status="warn",
+                                detail=f"API JSON respondió HTTP {api_resp.status_code}",
+                            )
+                        )
         except Exception as exc:
             results.append(
                 CheckResult(

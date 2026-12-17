@@ -1,4 +1,4 @@
-"""Offline unit tests for the Badi connector."""
+"""Offline unit tests for the Badi JSON API connector."""
 
 from __future__ import annotations
 
@@ -11,230 +11,366 @@ from httpx import Response
 from myrentmonitor.config import SearchProfile, Settings
 from myrentmonitor.connectors.badi import (
     _BADI_API_URL,
-    _BADI_HTML_URL,
+    _BADI_BOOTSTRAP_URL,
+    _BADI_ROOM_DETAIL_URL,
     BadiConnector,
-    parse_badi_html,
-    parse_badi_json,
+    extract_badi_guest_token,
+    parse_badi_room_detail,
+    parse_badi_search_response,
 )
 from myrentmonitor.connectors.base import get_enabled_connectors
 
 
-def test_parse_badi_json() -> None:
-    payload = {
-        "rooms": [
-            {
-                "id": 987654,
-                "url": "/es/rooms/habitacion-chamberi-987654",
-                "title": "Habitación luminosa en Chamberí",
-                "description": "Piso compartido tranquilo con baño privado y terraza.",
-                "price": {"monthly": 590},
-                "size_sqm": 16.5,
-                "location": {
-                    "latitude": 40.4325,
-                    "longitude": -3.7021,
-                    "neighborhood": "Chamberí",
-                    "city": "Madrid",
-                },
-                "roommates_count": 3,
-                "private_bathroom": True,
-                "has_terrace": True,
-                "images": [
-                    "https://cdn.badi.com/rooms/987654/1.jpg",
-                    "/media/987654/2.jpg",
-                ],
-            },
-            {
-                "id": 111222,
-                "url": "/es/rooms/sin-precio-111222",
-                "title": "Habitación sin precio publicado",
-            },
-            {
-                "id": 111223,
-                "url": "/es/rooms/precio-cero-111223",
-                "title": "Habitación con precio cero",
-                "price": 0,
-            },
-        ]
-    }
-
-    listings = parse_badi_json(payload)
-    assert len(listings) == 1
-
-    item = listings[0]
-    assert item.external_id == "987654"
-    assert item.source == "badi"
-    assert item.url == "https://badi.com/es/rooms/habitacion-chamberi-987654"
-    assert item.price == 590.0
-    assert item.size_sqm == 16.5
-    assert item.latitude == pytest.approx(40.4325)
-    assert item.longitude == pytest.approx(-3.7021)
-    assert item.zone == "Chamberi"
-    assert item.municipality == "Madrid"
-    assert item.property_type == "room"
-    assert item.is_shared is True
-    assert item.max_roommates == 3
-    assert item.has_private_bathroom is True
-    assert item.has_terrace is True
-    assert item.image_urls == [
-        "https://cdn.badi.com/rooms/987654/1.jpg",
-        "https://badi.com/media/987654/2.jpg",
-    ]
-
-
-def test_parse_badi_html_next_data_and_card_fallback() -> None:
-    next_data = {
-        "props": {
-            "pageProps": {
-                "rooms": [
-                    {
-                        "id": "555001",
-                        "url": "/es/rooms/habitacion-sol-555001",
-                        "title": "Habitación exterior en Sol",
-                        "description": "Compartir con 2 compañeros, baño privado.",
-                        "monthly_price": 620,
-                        "sqm": 15,
-                        "lat": 40.4169,
-                        "lng": -3.7035,
-                        "neighborhood": "Sol",
-                        "city": "Madrid",
-                        "images": ["https://cdn.badi.com/rooms/555001/cover.jpg"],
-                    }
-                ]
-            }
+def _make_bootstrap_html(token: str = "guest_tok_123", exp_ms: int = 1893456000000) -> str:
+    state = {
+        "Auth": {
+            "access_token": token,
+            "token_type": "Bearer",
+            "expirationTime": exp_ms,
+            "user_id": 0,
         }
     }
-    next_html = (
+    return (
         "<html><head>"
-        f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(next_data)}</script>'
+        f"<script>window.$REACTBASE_STATE = {json.dumps(state)};</script>"
         "</head><body></body></html>"
     )
 
-    next_listings = parse_badi_html(next_html)
-    assert len(next_listings) == 1
-    assert next_listings[0].external_id == "555001"
-    assert next_listings[0].source == "badi"
-    assert next_listings[0].url == "https://badi.com/es/rooms/habitacion-sol-555001"
-    assert next_listings[0].price == 620.0
-    assert next_listings[0].size_sqm == 15.0
-    assert next_listings[0].zone == "Centro"
-    assert next_listings[0].property_type == "room"
-    assert next_listings[0].is_shared is True
-    assert next_listings[0].max_roommates == 2
-    assert next_listings[0].has_private_bathroom is True
 
-    card_html = """
-    <html><body>
-      <main>
-        <article class="room-card">
-          <img src="https://cdn.badi.com/rooms/777001/main.jpg" />
-          <h3><a href="/es/rooms/habitacion-retiro-777001">Habitación en Retiro con terraza</a></h3>
-          <p>540 €/mes · 14 m² · Baño privado · Compartido con 3 compañeros</p>
-        </article>
-        <article class="room-card">
-          <img src="/assets/rooms/777002.jpg" />
-          <h3><a href="https://badi.com/es/habitaciones/cuarto-getafe-777002">Habitación en Getafe</a></h3>
-          <p>430 €/mes · 12 m² · Amueblada con ascensor</p>
-        </article>
-        <article class="room-card">
-          <h3><a href="/es/rooms/sin-precio-777003">Habitación sin precio</a></h3>
-          <p>Consultar disponibilidad</p>
-        </article>
-      </main>
-    </body></html>
-    """
+def test_extract_badi_guest_token() -> None:
+    token, expires_at = extract_badi_guest_token(
+        _make_bootstrap_html("abc123token", 1893456000000)
+    )
+    assert token == "abc123token"
+    assert expires_at == pytest.approx(1893456000.0)
 
-    card_listings = parse_badi_html(card_html)
-    assert len(card_listings) == 2
-
-    first, second = card_listings
-    assert first.external_id == "777001"
-    assert first.source == "badi"
-    assert first.url == "https://badi.com/es/rooms/habitacion-retiro-777001"
-    assert first.price == 540.0
-    assert first.size_sqm == 14.0
-    assert first.zone == "Retiro"
-    assert first.municipality == "Madrid"
-    assert first.property_type == "room"
-    assert first.is_shared is True
-    assert first.max_roommates == 3
-    assert first.has_private_bathroom is True
-    assert first.has_terrace is True
-    assert first.image_urls == ["https://cdn.badi.com/rooms/777001/main.jpg"]
-
-    assert second.external_id == "777002"
-    assert second.zone == "Getafe"
-    assert second.municipality == "Getafe"
-    assert second.price == 430.0
-    assert second.size_sqm == 12.0
-    assert second.has_elevator is True
-    assert second.is_furnished is True
-    assert second.image_urls == ["https://badi.com/assets/rooms/777002.jpg"]
+    assert extract_badi_guest_token("<html><body>No state</body></html>") == (None, None)
+    assert extract_badi_guest_token(
+        "<script>window.$REACTBASE_STATE = {broken json</script>"
+    ) == (None, None)
 
 
-def test_badi_connector_fetch_json_html_fallback_and_blocked(
+def test_parse_badi_search_response_rooms_and_entire_places() -> None:
+    payload = {
+        "data": {
+            "results": [
+                {
+                    "type": "room_card",
+                    "attributes": {
+                        "room_id": 1271205,
+                        "marker": {
+                            "lat": 40.405958,
+                            "lng": -3.678643,
+                            "label": {"content": "711 €"},
+                        },
+                        "headline": {"content": "Habitación soleada en Retiro"},
+                        "subheading": {
+                            "content": "HABITACIÓN PRIVADA · 3 COMPAÑEROS DE PISO"
+                        },
+                        "labels": [{"content": "BADI PLUS"}],
+                        "extra_info": [
+                            {
+                                "title": {"content": "Precio"},
+                                "body": {"content": "8\u03360\u03365\u0336 \u0336€\u0336 711 €/mes"},
+                            }
+                        ],
+                        "pictures": {
+                            "items": [
+                                {"url": "https://cdn.badi.com/1271205/1.jpg"},
+                                {"url": "https://cdn.badi.com/1271205/2.jpg"},
+                            ]
+                        },
+                    },
+                },
+                {
+                    "type": "room_card",
+                    "attributes": {
+                        "room_id": 1370170,
+                        "marker": {
+                            "lat": 40.472565,
+                            "lng": -3.692335,
+                            "label": {"content": "1.890 €"},
+                        },
+                        "headline": {"content": "Casa Zafiro | 1BR Apartment en Tetuán"},
+                        "subheading": {"content": "ALOJAMIENTO ENTERO · 65 M²"},
+                        "labels": [{"content": "Desde 17 Dec 2026"}],
+                        "pictures": {
+                            "items": [{"url": "https://cdn.badi.com/1370170/1.jpg"}]
+                        },
+                    },
+                },
+                {
+                    "type": "promo_banner",
+                    "attributes": {"title": "Ignored"},
+                },
+            ],
+            "next_token": "eyJwYWdlIjoyfQ==",
+        },
+        "metadata": {"geo": {"city": "Madrid"}},
+    }
+
+    listings, next_token = parse_badi_search_response(payload)
+    assert next_token == "eyJwYWdlIjoyfQ=="
+    assert len(listings) == 2
+
+    room, flat = listings
+    assert room.external_id == "1271205"
+    assert room.source == "badi"
+    assert room.url == "https://badi.com/es/rooms/1271205"
+    assert room.property_type == "room"
+    assert room.is_shared is True
+    assert room.price == 711.0
+    assert room.zone == "Retiro"
+    assert room.max_roommates == 3
+    assert room.image_urls == [
+        "https://cdn.badi.com/1271205/1.jpg",
+        "https://cdn.badi.com/1271205/2.jpg",
+    ]
+
+    assert flat.external_id == "1370170"
+    assert flat.property_type == "1br"
+    assert flat.is_shared is False
+    assert flat.price == 1890.0
+    assert flat.size_sqm == 65.0
+    assert flat.zone == "Tetuan"
+    assert flat.max_roommates is None
+    assert flat.has_private_bathroom is True
+
+
+def test_parse_badi_room_detail_room_and_entire_apartments() -> None:
+    room_detail = {
+        "id": 1271205,
+        "title": "Room Goitia at Casa Almudena",
+        "description": "Stylish 5-bedroom apartment near Retiro Park.",
+        "display_address": "Calle de Valderribas, Madrid, España",
+        "street": "Calle de Valderribas",
+        "city": "Madrid",
+        "postal_code": "28007",
+        "latitude": 40.405958,
+        "longitude": -3.678643,
+        "place_type": 1,
+        "size": 14,
+        "flat_size": 105,
+        "lift": False,
+        "bathrooms": 2,
+        "toilets": 0,
+        "double_bedrooms": 4,
+        "single_bedrooms": 1,
+        "male_tenants": 2,
+        "female_tenants": 1,
+        "non_binary_tenants": 0,
+        "min_days": 30,
+        "max_days": 330,
+        "room_amenities": {
+            "elements": [
+                {"content": "Amueblada", "icon": "furnished"},
+                {"content": "Baño privado", "icon": "private_bathroom"},
+            ]
+        },
+        "flat_amenities": {
+            "elements": [{"content": "Balcón", "icon": "balcony"}]
+        },
+        "prices_attributes": [
+            {
+                "price": 711,
+                "bills_included": False,
+                "agency_fee": "yes",
+            }
+        ],
+        "monthly_prices": {"current": 711, "previous": 805},
+        "pictures": [
+            {
+                "url": "",
+                "original_url": "",
+                "width_500_url": "https://cdn.badi.com/500_1.jpg",
+                "width_1080_url": "https://cdn.badi.com/1080_1.jpg",
+            }
+        ],
+    }
+
+    room = parse_badi_room_detail(room_detail)
+    assert room is not None
+    assert room.external_id == "1271205"
+    assert room.property_type == "room"
+    assert room.is_shared is True
+    assert room.price == 711.0
+    assert room.size_sqm == 14.0
+    assert room.zone == "Retiro"
+    assert room.municipality == "Madrid"
+    assert room.address == "Calle de Valderribas, Madrid, España"
+    assert room.has_elevator is False
+    assert room.is_furnished is True
+    assert room.has_private_bathroom is True
+    assert room.has_terrace is True
+    assert room.max_roommates == 3
+    assert room.bathrooms == 2
+    assert room.image_urls == ["https://cdn.badi.com/1080_1.jpg"]
+    assert "Gastos no incluidos." in room.description
+    assert "Comisión de agencia: sí." in room.description
+    assert "Estancia temporal" in room.description
+
+    entire_1br_detail = {
+        "id": 1370170,
+        "title": "Casa Zafiro | 1BR Apartment",
+        "description": "Modern apartment in Chamberí.",
+        "display_address": "Calle de Bravo Murillo, Madrid, España",
+        "city": "Madrid",
+        "latitude": 40.435,
+        "longitude": -3.704,
+        "place_type": 2,
+        "size": 0,
+        "flat_size": 65,
+        "lift": True,
+        "bathrooms": 1,
+        "toilets": 0,
+        "double_bedrooms": 1,
+        "single_bedrooms": 0,
+        "flat_amenities": {
+            "elements": [{"content": "Amueblado", "icon": "entire_place_furnished"}]
+        },
+        "prices_attributes": [
+            {"price": 1890, "bills_included": True, "agency_fee": "no"}
+        ],
+        "monthly_prices": {"current": 1890, "previous": None},
+        "pictures": [{"width_1080_url": "https://cdn.badi.com/1080_flat.jpg"}],
+    }
+
+    flat_1br = parse_badi_room_detail(entire_1br_detail)
+    assert flat_1br is not None
+    assert flat_1br.property_type == "1br"
+    assert flat_1br.is_shared is False
+    assert flat_1br.price == 1890.0
+    assert flat_1br.size_sqm == 65.0
+    assert flat_1br.rooms == 1
+    assert flat_1br.zone == "Chamberi"
+    assert flat_1br.has_elevator is True
+    assert flat_1br.is_furnished is True
+    assert flat_1br.has_private_bathroom is True
+    assert flat_1br.max_roommates is None
+    assert "Gastos incluidos." in flat_1br.description
+    assert "Sin comisión de agencia." in flat_1br.description
+
+    # Studio (0 bedrooms) and 2BR (1 double + 1 single)
+    studio = parse_badi_room_detail(
+        {
+            **entire_1br_detail,
+            "id": 1370171,
+            "title": "Estudio luminoso en Sol",
+            "double_bedrooms": 0,
+            "single_bedrooms": 0,
+            "flat_size": 34,
+        }
+    )
+    assert studio is not None
+    assert studio.property_type == "studio"
+    assert studio.is_shared is False
+
+    flat_2br = parse_badi_room_detail(
+        {
+            **entire_1br_detail,
+            "id": 1370172,
+            "title": "Piso reformado en Retiro",
+            "double_bedrooms": 1,
+            "single_bedrooms": 1,
+            "flat_size": 78,
+        }
+    )
+    assert flat_2br is not None
+    assert flat_2br.property_type == "2br"
+    assert flat_2br.rooms == 2
+    assert flat_2br.is_shared is False
+
+
+def test_badi_connector_fetch_paginated_detail_enrichment_and_errors(
     sample_search_profile: SearchProfile, sample_settings: Settings
 ) -> None:
-    connector = BadiConnector()
+    connector = BadiConnector(max_pages=2, fetch_details=True, max_detail_fetches=10)
 
-    # 1. JSON API endpoint success
-    json_payload = {
-        "rooms": [
-            {
-                "id": "901001",
-                "url": "/es/rooms/habitacion-chamberi-901001",
-                "title": "Habitación soleada en Chamberí",
-                "price": 575,
-                "size_sqm": 14,
-                "lat": 40.433,
-                "lng": -3.701,
-                "neighborhood": "Chamberí",
-                "city": "Madrid",
-            }
-        ]
+    page1 = {
+        "data": {
+            "results": [
+                {
+                    "type": "room_card",
+                    "attributes": {
+                        "room_id": 901001,
+                        "marker": {"lat": 40.433, "lng": -3.701, "label": {"content": "575 €"}},
+                        "headline": {"content": "Habitación en Chamberí"},
+                        "subheading": {"content": "HABITACIÓN PRIVADA · 2 COMPAÑEROS DE PISO"},
+                    },
+                }
+            ],
+            "next_token": "cursor_page_2",
+        }
     }
+    page2 = {
+        "data": {
+            "results": [
+                {
+                    "type": "room_card",
+                    "attributes": {
+                        "room_id": 901002,
+                        "marker": {"lat": 40.460, "lng": -3.699, "label": {"content": "1.350 €"}},
+                        "headline": {"content": "Piso 1 hab en Tetuán"},
+                        "subheading": {"content": "ALOJAMIENTO ENTERO · 52 M²"},
+                    },
+                }
+            ],
+            "next_token": None,
+        }
+    }
+    detail_1 = {
+        "id": 901001,
+        "title": "Habitación soleada en Chamberí",
+        "description": "Exterior con ascensor.",
+        "city": "Madrid",
+        "latitude": 40.433,
+        "longitude": -3.701,
+        "place_type": 1,
+        "size": 15,
+        "lift": True,
+        "monthly_prices": {"current": 575},
+        "pictures": [{"width_1080_url": "https://cdn.badi.com/901001.jpg"}],
+    }
+
     with respx.mock(assert_all_called=True) as mock:
-        mock.get(_BADI_API_URL).mock(return_value=Response(200, json=json_payload))
+        mock.get(_BADI_BOOTSTRAP_URL).mock(
+            return_value=Response(200, text=_make_bootstrap_html("tok_live"))
+        )
+        search_route = mock.get(_BADI_API_URL).mock(
+            side_effect=[
+                Response(200, json=page1),
+                Response(200, json=page2),
+            ]
+        )
+        mock.get(_BADI_ROOM_DETAIL_URL.format(room_id=901001)).mock(
+            return_value=Response(200, json=detail_1)
+        )
+        # Detail 404 falls back gracefully to card listing
+        mock.get(_BADI_ROOM_DETAIL_URL.format(room_id=901002)).mock(
+            return_value=Response(404, json={"error": "not_found"})
+        )
+
         listings = connector.fetch([sample_search_profile], sample_settings)
 
-    assert len(listings) == 1
-    assert listings[0].external_id == "901001"
-    assert listings[0].source == "badi"
-    assert listings[0].property_type == "room"
-    assert listings[0].is_shared is True
-    assert listings[0].price == 575.0
-    assert listings[0].zone == "Chamberi"
+    assert len(listings) == 2
+    assert search_route.calls[0].request.headers["authorization"] == "Bearer tok_live"
+    assert search_route.calls[1].request.url.params["token"] == "cursor_page_2"
 
-    # 2. 403/Cloudflare on JSON endpoint -> falls back to HTML page success
-    fallback_html = """
-    <html><body>
-      <article>
-        <h3><a href="/es/rooms/habitacion-tetuan-901002">Habitación en Tetuán</a></h3>
-        <span>510 €/mes</span><span>13 m²</span>
-      </article>
-    </body></html>
-    """
+    by_id = {item.external_id: item for item in listings}
+    assert by_id["901001"].property_type == "room"
+    assert by_id["901001"].size_sqm == 15.0
+    assert by_id["901001"].has_elevator is True
+    assert by_id["901002"].property_type == "1br"
+    assert by_id["901002"].is_shared is False
+    assert by_id["901002"].size_sqm == 52.0
+
+    # Blocked bootstrap returns [] gracefully
+    fresh_connector = BadiConnector()
     with respx.mock(assert_all_called=True) as mock:
-        mock.get(_BADI_API_URL).mock(
-            return_value=Response(403, text="Just a moment... Cloudflare")
+        mock.get(_BADI_BOOTSTRAP_URL).mock(
+            return_value=Response(403, text="Attention Required! | Cloudflare")
         )
-        mock.get(_BADI_HTML_URL).mock(return_value=Response(200, text=fallback_html))
-        fallback_listings = connector.fetch([sample_search_profile], sample_settings)
-
-    assert len(fallback_listings) == 1
-    assert fallback_listings[0].external_id == "901002"
-    assert fallback_listings[0].source == "badi"
-    assert fallback_listings[0].price == 510.0
-    assert fallback_listings[0].zone == "Tetuan"
-
-    # 3. 403/429 on both endpoints -> returns [] gracefully without raising
-    with respx.mock(assert_all_called=True) as mock:
-        mock.get(_BADI_API_URL).mock(return_value=Response(403, text="Forbidden"))
-        mock.get(_BADI_HTML_URL).mock(
-            return_value=Response(429, text="Too Many Requests")
-        )
-        blocked_listings = connector.fetch([sample_search_profile], sample_settings)
-
-    assert blocked_listings == []
+        assert fresh_connector.fetch([sample_search_profile], sample_settings) == []
 
 
 def test_get_enabled_connectors_includes_badi() -> None:

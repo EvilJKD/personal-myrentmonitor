@@ -1,43 +1,55 @@
-"""Polite direct HTTP connector for Badi room-rental listings."""
+"""Direct JSON API connector for Badi listings (rooms & entire apartments) in Madrid.
+
+Badi's public web application (`badi.com`) embeds an anonymous guest Bearer token
+in `window.$REACTBASE_STATE.Auth` and queries its JSON REST API:
+- Search (paginated by cursor `token`): ``GET https://api.badiapp.com/v1/application/search/rooms``
+- Listing detail: ``GET https://api.badiapp.com/v1/application/rooms/{room_id}``
+
+This connector uses those JSON endpoints directly (no HTML card scraping) and
+supports both shared rooms (``place_type`` 1 / 3) and entire apartments
+(``place_type`` 2).
+"""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
 import re
+import time
 from typing import Any
-from urllib.parse import urljoin
 
 import httpx
-from bs4 import BeautifulSoup, Tag
 
 from myrentmonitor.config import SearchProfile, Settings
 from myrentmonitor.connectors.base import (
     BaseConnector,
-    extract_image_urls_from_html_element,
-    extract_image_urls_from_payload,
     extract_price,
     extract_rental_attributes,
     extract_sqm,
     infer_zone_and_municipality,
+    normalize_image_urls,
+    normalize_property_type,
     strip_accents,
 )
-from myrentmonitor.models import RawListing
+from myrentmonitor.models import PropertyTypeLiteral, RawListing
 
 logger = logging.getLogger(__name__)
 
 _BADI_BASE_URL = "https://badi.com"
-_BADI_API_URL = "https://api.badiapp.com/v1/search/rooms"
-_BADI_HTML_URL = "https://badi.com/es/s/Madrid--Espa%C3%B1a"
-_DEFAULT_TIMEOUT = 15.0
+_BADI_BOOTSTRAP_URL = "https://badi.com/es/s/Madrid--Espa%C3%B1a"
+_BADI_API_URL = "https://api.badiapp.com/v1/application/search/rooms"
+_BADI_ROOM_DETAIL_URL = "https://api.badiapp.com/v1/application/rooms/{room_id}"
+_DEFAULT_TIMEOUT = 25.0
+_DEFAULT_MAX_PAGES = 3
+_DEFAULT_MAX_DETAIL_FETCHES = 60
 
-_MADRID_SEARCH_PARAMS: dict[str, Any] = {
-    "lat": 40.4168,
-    "lng": -3.7038,
-    "radius": 15000,
-    "currency": "EUR",
+# Bounding box covering Madrid capital and inner metropolitan ring.
+_MADRID_BOUNDS_PARAMS: dict[str, Any] = {
+    "bounds[ne][lat]": 40.5638,
+    "bounds[ne][lng]": -3.5249,
+    "bounds[sw][lat]": 40.3120,
+    "bounds[sw][lng]": -3.8342,
 }
 
 _ANTIBOT_MARKERS = (
@@ -51,26 +63,17 @@ _ANTIBOT_MARKERS = (
     "attention required! | cloudflare",
 )
 
-_ELEVATOR_NEGATIVE = (
-    r"\bsin\s+ascensor\b",
-    r"\bno\s+elevator\b",
-    r"\bno\s+lift\b",
+_REACTBASE_MARKER = "window.$REACTBASE_STATE"
+
+_ENTIRE_SUBHEADING_RE = re.compile(
+    r"\b(?:alojamiento\s+entero|entire\s+(?:place|property|home|flat|apartment)|piso\s+entero)\b",
+    re.IGNORECASE,
 )
-_ELEVATOR_POSITIVE = (
-    r"\bcon\s+ascensor\b",
-    r"\bascensor\b",
-    r"\belevator\b",
-    r"\blift\b",
+_ROOMMATES_SUBHEADING_RE = re.compile(
+    r"(\d{1,2})\s*(?:companer[oa]s?|flatmates?|roommates?)",
+    re.IGNORECASE,
 )
-_FURNISHED_NEGATIVE = (
-    r"\bsin\s+amueblar\b",
-    r"\bno\s+amueblad[oa]\b",
-    r"\bunfurnished\b",
-)
-_FURNISHED_POSITIVE = (
-    r"\bamueblad[oa]\b",
-    r"\bfurnished\b",
-)
+_STRIKETHROUGH_RE = re.compile(r"[\u0336\u0335\u0334]")
 
 
 def _is_blocked_response(status_code: int, body: str) -> bool:
@@ -86,20 +89,6 @@ def _polite_headers(settings: Settings, accept: str) -> dict[str, str]:
         "Accept": accept,
         "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
     }
-
-
-def _hash_url(url: str) -> str:
-    return hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
-
-
-def _extract_id_from_url(url: str) -> str:
-    match = re.search(r"/(?:rooms|habitaciones)/([^/?#]+)", url)
-    if match:
-        segment = match.group(1).strip()
-        if segment:
-            num_match = re.search(r"(\d{4,})$", segment)
-            return num_match.group(1) if num_match else segment
-    return _hash_url(url)
 
 
 def _as_finite_float(value: Any) -> float | None:
@@ -136,514 +125,641 @@ def _as_non_negative_int(value: Any) -> int | None:
     return None
 
 
-def _as_optional_bool(value: Any) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int) and value in (0, 1):
-        return bool(value)
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in ("true", "yes", "si", "sí", "1", "private"):
-            return True
-        if lowered in ("false", "no", "0", "shared"):
-            return False
-    return None
+def extract_badi_guest_token(html: str) -> tuple[str | None, float | None]:
+    """Extract the anonymous guest Bearer token and expiry timestamp (seconds) from Badi HTML."""
+    if not html:
+        return None, None
+
+    idx = html.find(_REACTBASE_MARKER)
+    if idx == -1:
+        return None, None
+
+    brace_start = html.find("{", idx)
+    if brace_start == -1:
+        return None, None
+
+    decoder = json.JSONDecoder()
+    try:
+        state, _ = decoder.raw_decode(html, brace_start)
+    except (json.JSONDecodeError, ValueError):
+        return None, None
+
+    if not isinstance(state, dict):
+        return None, None
+
+    auth = state.get("Auth")
+    if not isinstance(auth, dict):
+        return None, None
+
+    raw_token = auth.get("access_token")
+    token = raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else None
+    if not token:
+        return None, None
+
+    expires_at: float | None = None
+    exp_raw = _as_finite_float(auth.get("expirationTime"))
+    if exp_raw is not None and exp_raw > 0:
+        # Badi stores expirationTime in milliseconds since epoch.
+        expires_at = exp_raw / 1000.0 if exp_raw > 1e12 else exp_raw
+
+    return token, expires_at
 
 
-def _first_non_empty_str(mapping: dict[str, Any], keys: tuple[str, ...]) -> str:
-    for key in keys:
-        val = mapping.get(key)
-        if isinstance(val, str) and val.strip():
-            return val.strip()
-        if isinstance(val, dict):
-            nested = val.get("name") or val.get("label") or val.get("title")
-            if isinstance(nested, str) and nested.strip():
-                return nested.strip()
-    return ""
-
-
-def _extract_price_value(raw: Any) -> float | None:
-    if isinstance(raw, dict):
-        for key in ("monthly", "amount", "value", "price", "rent"):
-            if key in raw:
-                parsed = _extract_price_value(raw[key])
-                if parsed is not None:
-                    return parsed
-        return None
-
-    num = _as_finite_float(raw)
-    if num is not None:
-        return num if num > 0 else None
-
-    if isinstance(raw, str):
-        return extract_price(raw)
-    return None
-
-
-def _extract_badi_price(item: dict[str, Any]) -> float | None:
-    for key in ("price", "monthly_price", "rent"):
-        if key in item:
-            val = _extract_price_value(item.get(key))
-            if val is not None and val > 0:
-                return val
-
-    prices = item.get("prices")
-    if isinstance(prices, dict):
-        val = _extract_price_value(prices)
-        if val is not None and val > 0:
-            return val
-    return None
-
-
-def _extract_badi_size(item: dict[str, Any]) -> float | None:
-    for key in ("size_sqm", "size", "sqm", "surface", "room_size"):
-        raw = item.get(key)
-        num = _as_finite_float(raw)
-        if num is not None and num > 0:
-            return num
-        if isinstance(raw, str):
-            sqm = extract_sqm(raw)
-            if sqm is not None and sqm > 0:
-                return sqm
-    return None
-
-
-def _extract_coords_from_obj(obj: Any) -> tuple[float | None, float | None]:
-    if isinstance(obj, dict):
-        lat = _as_finite_float(obj.get("latitude") if "latitude" in obj else obj.get("lat"))
-        lon = _as_finite_float(
-            obj.get("longitude")
-            if "longitude" in obj
-            else obj.get("lng")
-            if "lng" in obj
-            else obj.get("lon")
-        )
-        if lat is not None and lon is not None:
-            return lat, lon
-        if "coordinates" in obj:
-            return _extract_coords_from_obj(obj["coordinates"])
-    elif isinstance(obj, (list, tuple)) and len(obj) >= 2:
-        first = _as_finite_float(obj[0])
-        second = _as_finite_float(obj[1])
-        if first is not None and second is not None:
-            # GeoJSON uses [lng, lat]; swap if first looks like longitude near Spain
-            if -20.0 <= first <= 20.0 and 25.0 <= second <= 60.0:
-                return second, first
-            return first, second
-    return None, None
-
-
-def _extract_badi_coordinates(item: dict[str, Any]) -> tuple[float | None, float | None]:
-    lat, lon = _extract_coords_from_obj(item)
-    if lat is not None and lon is not None:
-        return lat, lon
-
-    for key in ("location", "coordinates", "address", "geo"):
-        nested = item.get(key)
-        if nested is not None:
-            lat, lon = _extract_coords_from_obj(nested)
-            if lat is not None and lon is not None:
-                return lat, lon
-    return None, None
-
-
-def _collect_amenity_tokens(item: dict[str, Any]) -> set[str]:
+def _collect_detail_amenity_tokens(detail: dict[str, Any]) -> set[str]:
+    """Collect normalized amenity labels and icons from `flat_amenities` and `room_amenities`."""
     tokens: set[str] = set()
-    for field in ("amenities", "features", "services", "characteristics"):
-        val = item.get(field)
-        if isinstance(val, list):
-            for entry in val:
-                if isinstance(entry, str):
-                    tokens.add(strip_accents(entry).strip())
-                elif isinstance(entry, dict):
-                    name = entry.get("name") or entry.get("key") or entry.get("slug")
-                    enabled = entry.get("value", entry.get("enabled", True))
-                    if isinstance(name, str) and enabled:
-                        tokens.add(strip_accents(name).strip())
-        elif isinstance(val, dict):
-            for key, enabled in val.items():
-                if _as_optional_bool(enabled) is True:
-                    tokens.add(strip_accents(str(key)).strip())
+    for field in ("flat_amenities", "room_amenities"):
+        block = detail.get(field)
+        if not isinstance(block, dict):
+            continue
+        elements = block.get("elements")
+        if not isinstance(elements, list):
+            continue
+        for entry in elements:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("icon", "content"):
+                val = entry.get(key)
+                if isinstance(val, str) and val.strip():
+                    tokens.add(strip_accents(val).strip())
     return tokens
 
 
-def _extract_bool_from_text(
-    text: str,
-    positive_patterns: tuple[str, ...],
-    negative_patterns: tuple[str, ...],
-) -> bool | None:
-    cleaned = re.sub(r"\s+", " ", strip_accents(text or "")).strip()
-    if any(re.search(pat, cleaned) for pat in negative_patterns):
-        return False
-    if any(re.search(pat, cleaned) for pat in positive_patterns):
-        return True
+def _extract_detail_images(detail: dict[str, Any], limit: int = 8) -> list[str]:
+    """Extract high-resolution image URLs from a Badi room detail payload."""
+    pictures = detail.get("pictures")
+    if not isinstance(pictures, list):
+        return []
+
+    raw_urls: list[str] = []
+    for pic in pictures:
+        if isinstance(pic, str):
+            raw_urls.append(pic)
+            continue
+        if not isinstance(pic, dict):
+            continue
+        for key in ("width_1080_url", "width_500_url", "original_url", "url"):
+            val = pic.get(key)
+            if isinstance(val, str) and val.strip():
+                raw_urls.append(val.strip())
+                break
+
+    return normalize_image_urls(raw_urls, base_url=_BADI_BASE_URL, limit=limit)
+
+
+def _extract_detail_price(detail: dict[str, Any]) -> float | None:
+    monthly = detail.get("monthly_prices")
+    if isinstance(monthly, dict):
+        current = _as_finite_float(monthly.get("current"))
+        if current is not None and current > 0:
+            return current
+
+    prices_attrs = detail.get("prices_attributes")
+    if isinstance(prices_attrs, list):
+        for entry in prices_attrs:
+            if isinstance(entry, dict):
+                price = _as_finite_float(entry.get("price"))
+                if price is not None and price > 0:
+                    return price
+
+    price_details = detail.get("price_details")
+    if isinstance(price_details, dict):
+        for group in price_details.get("elements") or []:
+            if not isinstance(group, dict):
+                continue
+            for sub in group.get("elements") or []:
+                if isinstance(sub, dict) and isinstance(sub.get("content"), str):
+                    parsed = extract_price(sub["content"])
+                    if parsed is not None and parsed > 0:
+                        return parsed
+
     return None
 
 
-def _extract_room_items(payload: Any) -> list[dict[str, Any]]:
-    if isinstance(payload, list):
-        return [entry for entry in payload if isinstance(entry, dict)]
+def _classify_badi_property_type(
+    place_type: int | None,
+    double_bedrooms: int | None,
+    single_bedrooms: int | None,
+    title: str,
+    description: str,
+) -> tuple[PropertyTypeLiteral, bool]:
+    """Return `(property_type, is_shared)` from Badi's structured `place_type` and bedroom counts."""
+    # place_type: 1 = private room, 2 = entire place, 3 = shared room.
+    if place_type in (1, 3):
+        return "room", True
 
-    if not isinstance(payload, dict):
-        return []
+    if place_type == 2:
+        has_bedroom_info = double_bedrooms is not None or single_bedrooms is not None
+        total_bedrooms = (double_bedrooms or 0) + (single_bedrooms or 0)
+        combined = f"{title} {description}".strip()
+        if re.search(r"\b(?:estudio|studio|loft)\b", strip_accents(combined)):
+            if not has_bedroom_info or total_bedrooms <= 1:
+                return "studio", False
+        if has_bedroom_info:
+            if total_bedrooms == 0:
+                return "studio", False
+            if total_bedrooms == 1:
+                return "1br", False
+            if total_bedrooms == 2:
+                return "2br", False
+            return "other", False
+        inferred = normalize_property_type(title)
+        return (inferred if inferred != "room" else "other"), False
 
-    for key in ("rooms", "results", "data", "items"):
-        val = payload.get(key)
-        if isinstance(val, list):
-            return [entry for entry in val if isinstance(entry, dict)]
-        if isinstance(val, dict):
-            nested = _extract_room_items(val)
-            if nested:
-                return nested
-
-    props = payload.get("props")
-    if isinstance(props, dict):
-        page_props = props.get("pageProps")
-        if isinstance(page_props, dict):
-            if "rooms" in page_props:
-                nested = _extract_room_items(page_props["rooms"])
-                if nested:
-                    return nested
-            initial_state = page_props.get("initialState")
-            if isinstance(initial_state, dict) and "rooms" in initial_state:
-                nested = _extract_room_items(initial_state["rooms"])
-                if nested:
-                    return nested
-
-    return []
-
-
-def _extract_badi_images(item: dict[str, Any]) -> list[str]:
-    enriched = dict(item)
-    if "images" not in enriched:
-        for alt in ("pictures", "photos", "cover_photo", "cover", "main_image", "photo"):
-            if alt in item and item[alt] is not None:
-                enriched["images"] = item[alt]
-                break
-    return extract_image_urls_from_payload(enriched, base_url=_BADI_BASE_URL, limit=8)
+    inferred = normalize_property_type(title)
+    return inferred, (inferred == "room")
 
 
-def _normalize_badi_url(raw_url: str | None, external_id: str) -> str:
-    if raw_url and raw_url.strip():
-        cleaned = raw_url.strip()
-        if cleaned.lower().startswith(("http://", "https://")):
-            return cleaned
-        return urljoin(_BADI_BASE_URL, cleaned)
-    return f"{_BADI_BASE_URL}/es/rooms/{external_id}"
+def parse_badi_room_detail(
+    detail: dict[str, Any], default_zone: str = "Madrid"
+) -> RawListing | None:
+    """Parse a `/v1/application/rooms/{id}` JSON response into a `RawListing`."""
+    if not isinstance(detail, dict):
+        return None
 
+    raw_id = detail.get("id")
+    if raw_id is None or isinstance(raw_id, (bool, dict, list)):
+        return None
+    external_id = str(raw_id).strip()
+    if not external_id:
+        return None
 
-def parse_badi_json(
-    payload: Any, default_zone: str = "Madrid"
-) -> list[RawListing]:
-    """Parse a Badi JSON payload (API response, Next.js props, or room list) into `RawListing` objects."""
-    items = _extract_room_items(payload)
-    if not items:
-        return []
+    price = _extract_detail_price(detail)
+    if price is None or price <= 0:
+        return None
 
-    listings: list[RawListing] = []
-    seen_ids: set[str] = set()
+    place_type = _as_non_negative_int(detail.get("place_type"))
+    double_bedrooms = _as_non_negative_int(detail.get("double_bedrooms"))
+    single_bedrooms = _as_non_negative_int(detail.get("single_bedrooms"))
 
-    for item in items:
-        price = _extract_badi_price(item)
-        if price is None or price <= 0:
-            continue
+    raw_title = str(detail.get("title") or "").strip()
+    raw_description = str(detail.get("description") or "").strip()
 
-        raw_url_val = _first_non_empty_str(
-            item, ("url", "link", "permalink", "canonical_url")
-        )
-        raw_id = ""
-        for id_key in ("id", "room_id", "slug"):
-            val = item.get(id_key)
-            if val is not None and not isinstance(val, (bool, dict, list)):
-                candidate = str(val).strip()
-                if candidate:
-                    raw_id = candidate
-                    break
+    property_type, is_shared = _classify_badi_property_type(
+        place_type=place_type,
+        double_bedrooms=double_bedrooms,
+        single_bedrooms=single_bedrooms,
+        title=raw_title,
+        description=raw_description,
+    )
 
-        if not raw_id and not raw_url_val:
-            continue
+    address = (
+        str(detail.get("display_address") or detail.get("address") or "").strip()
+        or None
+    )
+    street = str(detail.get("street") or "").strip()
+    city = str(detail.get("city") or "").strip()
+    postal_code = str(detail.get("postal_code") or "").strip()
 
-        normalized_url_preview = (
-            _normalize_badi_url(raw_url_val, raw_id or "room") if raw_url_val else ""
-        )
-        external_id = raw_id or _hash_url(normalized_url_preview)
-        if external_id in seen_ids:
-            continue
+    zone_hint = " ".join(
+        part
+        for part in (address or "", street, city, raw_title, raw_description[:300])
+        if part
+    )
+    zone, municipality = infer_zone_and_municipality(
+        zone_hint, fallback_zone=city or default_zone
+    )
 
-        url = _normalize_badi_url(raw_url_val, external_id)
+    default_title = (
+        f"Habitación en {zone}" if is_shared else f"Piso completo en {zone}"
+    )
+    title = raw_title or default_title
 
-        location_dict = item.get("location") if isinstance(item.get("location"), dict) else {}
-        address_dict = item.get("address") if isinstance(item.get("address"), dict) else {}
+    # Append structured commercial terms (bills, agency fee, stay limits) so downstream
+    # heuristic and Gemini evaluators see them reliably.
+    desc_parts: list[str] = []
+    if raw_description:
+        desc_parts.append(raw_description)
 
-        neighborhood = (
-            _first_non_empty_str(item, ("neighborhood", "neighbourhood", "area", "zone"))
-            or _first_non_empty_str(location_dict, ("neighborhood", "neighbourhood", "area", "zone"))
-        )
-        district = (
-            _first_non_empty_str(item, ("district",))
-            or _first_non_empty_str(location_dict, ("district",))
-        )
-        city = (
-            _first_non_empty_str(item, ("city", "municipality"))
-            or _first_non_empty_str(location_dict, ("city", "municipality"))
-            or _first_non_empty_str(address_dict, ("city", "municipality"))
-        )
-        address_text = (
-            item.get("address").strip()
-            if isinstance(item.get("address"), str) and item["address"].strip()
-            else _first_non_empty_str(location_dict, ("address", "street"))
-            or _first_non_empty_str(address_dict, ("street", "full", "line1"))
-        )
+    prices_attrs = detail.get("prices_attributes")
+    first_price_attr = (
+        prices_attrs[0]
+        if isinstance(prices_attrs, list) and prices_attrs and isinstance(prices_attrs[0], dict)
+        else {}
+    )
+    bills_included = first_price_attr.get("bills_included")
+    if bills_included is True:
+        desc_parts.append("Gastos incluidos.")
+    elif bills_included is False:
+        desc_parts.append("Gastos no incluidos.")
 
-        raw_title = _first_non_empty_str(item, ("title", "name"))
-        zone, municipality = infer_zone_and_municipality(
-            f"{neighborhood} {district} {city} {address_text} {raw_title}",
-            fallback_zone=default_zone,
-        )
+    agency_fee = str(first_price_attr.get("agency_fee") or "").strip().lower()
+    if agency_fee in ("yes", "true", "si", "sí"):
+        desc_parts.append("Comisión de agencia: sí.")
+    elif agency_fee in ("no", "false"):
+        desc_parts.append("Sin comisión de agencia.")
 
-        title = raw_title or f"Habitación en {zone}"
-        description = _first_non_empty_str(
-            item, ("description", "about", "summary", "details", "room_description")
-        )
-        size_sqm = _extract_badi_size(item)
-        latitude, longitude = _extract_badi_coordinates(item)
-        image_urls = _extract_badi_images(item)
+    min_days = _as_non_negative_int(detail.get("min_days"))
+    max_days = _as_non_negative_int(detail.get("max_days"))
+    if max_days is not None and 0 < max_days <= 330:
+        months = max(1, round(max_days / 30))
+        desc_parts.append(f"Estancia temporal: máximo {months} meses ({max_days} días).")
+    elif min_days is not None and min_days > 0:
+        desc_parts.append(f"Estancia mínima: {min_days} días.")
 
-        attrs = extract_rental_attributes(title, description, "room")
-        amenity_tokens = _collect_amenity_tokens(item)
+    if postal_code:
+        desc_parts.append(f"CP {postal_code}.")
 
-        max_roommates: int | None = None
-        for rm_key in ("roommates_count", "bedrooms", "total_rooms", "tenants_count"):
-            if rm_key in item:
-                parsed_rm = _as_non_negative_int(item.get(rm_key))
-                if parsed_rm is not None:
-                    max_roommates = parsed_rm
-                    break
-        if max_roommates is None:
+    full_description = " ".join(desc_parts).strip()
+
+    # Surface area: entire places store m² in `flat_size`; rooms store room m² in `size`.
+    room_size = _as_finite_float(detail.get("size"))
+    flat_size = _as_finite_float(detail.get("flat_size"))
+    size_sqm: float | None = None
+    if not is_shared:
+        if flat_size is not None and flat_size > 0:
+            size_sqm = flat_size
+        elif room_size is not None and room_size > 0:
+            size_sqm = room_size
+    else:
+        if room_size is not None and room_size > 0:
+            size_sqm = room_size
+        else:
+            size_sqm = extract_sqm(raw_description)
+
+    latitude = _as_finite_float(detail.get("latitude"))
+    longitude = _as_finite_float(detail.get("longitude"))
+
+    rooms_count: int | None = None
+    if is_shared:
+        rooms_count = 1
+    elif double_bedrooms is not None or single_bedrooms is not None:
+        rooms_count = (double_bedrooms or 0) + (single_bedrooms or 0)
+
+    baths = _as_non_negative_int(detail.get("bathrooms"))
+    toilets = _as_non_negative_int(detail.get("toilets"))
+    bathrooms_count: int | None = None
+    if baths is not None or toilets is not None:
+        total_baths = (baths or 0) + (toilets or 0)
+        if total_baths > 0:
+            bathrooms_count = total_baths
+
+    attrs = extract_rental_attributes(title, full_description, property_type)
+    amenity_tokens = _collect_detail_amenity_tokens(detail)
+
+    max_roommates: int | None = None
+    if is_shared:
+        male = _as_non_negative_int(detail.get("male_tenants")) or 0
+        female = _as_non_negative_int(detail.get("female_tenants")) or 0
+        non_binary = _as_non_negative_int(detail.get("non_binary_tenants")) or 0
+        current_tenants = male + female + non_binary
+        tenants_num = _as_non_negative_int(detail.get("tenants_number")) or 0
+        if current_tenants > 0:
+            max_roommates = current_tenants
+        elif tenants_num > 0:
+            max_roommates = tenants_num
+        elif double_bedrooms is not None or single_bedrooms is not None:
+            total_beds = (double_bedrooms or 0) + (single_bedrooms or 0)
+            if total_beds > 0:
+                max_roommates = total_beds
+        else:
             max_roommates = attrs["max_roommates"]  # type: ignore[assignment]
 
-        has_private_bathroom: bool | None = None
-        for bath_key in ("private_bathroom", "has_private_bathroom", "ensuite", "en_suite"):
-            if bath_key in item:
-                has_private_bathroom = _as_optional_bool(item.get(bath_key))
-                if has_private_bathroom is not None:
-                    break
-        if has_private_bathroom is None and item.get("bathroom_type") is not None:
-            has_private_bathroom = _as_optional_bool(item.get("bathroom_type"))
-        if has_private_bathroom is None and any(
-            tok in amenity_tokens
-            for tok in ("private_bathroom", "private bathroom", "ensuite", "en suite", "bano privado")
-        ):
-            has_private_bathroom = True
-        if has_private_bathroom is None:
-            has_private_bathroom = attrs["has_private_bathroom"]  # type: ignore[assignment]
+    has_elevator: bool | None = (
+        detail["lift"] if isinstance(detail.get("lift"), bool) else None
+    )
+    if has_elevator is None and any(
+        tok in amenity_tokens for tok in ("elevator", "lift", "ascensor")
+    ):
+        has_elevator = True
 
-        has_terrace: bool | None = None
-        for ter_key in ("has_terrace", "terrace", "has_balcony", "balcony"):
-            if ter_key in item:
-                has_terrace = _as_optional_bool(item.get(ter_key))
-                if has_terrace is not None:
-                    break
-        if has_terrace is None and any(
-            tok in amenity_tokens for tok in ("terrace", "terraza", "balcony", "balcon")
-        ):
-            has_terrace = True
-        if has_terrace is None:
-            has_terrace = attrs["has_terrace"]  # type: ignore[assignment]
-
-        has_elevator: bool | None = None
-        for elev_key in ("has_elevator", "elevator", "lift"):
-            if elev_key in item:
-                has_elevator = _as_optional_bool(item.get(elev_key))
-                if has_elevator is not None:
-                    break
-        if has_elevator is None and any(
-            tok in amenity_tokens for tok in ("elevator", "lift", "ascensor")
-        ):
-            has_elevator = True
-        if has_elevator is None:
-            has_elevator = _extract_bool_from_text(
-                f"{title} {description}", _ELEVATOR_POSITIVE, _ELEVATOR_NEGATIVE
-            )
-
-        is_furnished: bool | None = None
-        for furn_key in ("is_furnished", "furnished"):
-            if furn_key in item:
-                is_furnished = _as_optional_bool(item.get(furn_key))
-                if is_furnished is not None:
-                    break
-        if is_furnished is None and any(
-            tok in amenity_tokens for tok in ("furnished", "amueblado", "amueblada")
-        ):
-            is_furnished = True
-        if is_furnished is None:
-            is_furnished = _extract_bool_from_text(
-                f"{title} {description}", _FURNISHED_POSITIVE, _FURNISHED_NEGATIVE
-            )
-
-        seen_ids.add(external_id)
-        listings.append(
-            RawListing(
-                external_id=external_id,
-                source="badi",
-                url=url,
-                title=title[:500],
-                description=description[:2000],
-                property_type="room",
-                zone=zone,
-                municipality=municipality,
-                address=address_text or None,
-                latitude=latitude,
-                longitude=longitude,
-                price=price,
-                size_sqm=size_sqm,
-                image_urls=image_urls,
-                is_shared=True,
-                max_roommates=max_roommates,
-                has_private_bathroom=has_private_bathroom,
-                has_terrace=has_terrace,
-                has_elevator=has_elevator,
-                is_furnished=is_furnished,
-            )
+    is_furnished: bool | None = None
+    if any(
+        tok in amenity_tokens
+        for tok in (
+            "furnished",
+            "entire_place_furnished",
+            "amueblado",
+            "amueblada",
         )
+    ):
+        is_furnished = True
 
-    return listings
+    has_private_bathroom: bool | None = None
+    if not is_shared:
+        has_private_bathroom = True
+    elif any(
+        tok in amenity_tokens
+        for tok in (
+            "private_bathroom",
+            "private bathroom",
+            "bano privado",
+            "ensuite",
+            "en_suite",
+        )
+    ):
+        has_private_bathroom = True
+    else:
+        has_private_bathroom = attrs["has_private_bathroom"]  # type: ignore[assignment]
+
+    has_terrace: bool | None = None
+    if any(
+        tok in amenity_tokens
+        for tok in ("terrace", "terraza", "balcony", "balcon", "patio")
+    ):
+        has_terrace = True
+    else:
+        has_terrace = attrs["has_terrace"]  # type: ignore[assignment]
+
+    image_urls = _extract_detail_images(detail, limit=8)
+    url = f"{_BADI_BASE_URL}/es/rooms/{external_id}"
+
+    return RawListing(
+        external_id=external_id,
+        source="badi",
+        url=url,
+        title=title[:500],
+        description=full_description[:2000],
+        property_type=property_type,
+        zone=zone,
+        municipality=municipality,
+        address=address,
+        latitude=latitude,
+        longitude=longitude,
+        price=price,
+        size_sqm=size_sqm,
+        rooms=rooms_count,
+        bathrooms=bathrooms_count,
+        has_elevator=has_elevator,
+        is_furnished=is_furnished,
+        image_urls=image_urls,
+        is_shared=is_shared,
+        max_roommates=max_roommates,
+        has_private_bathroom=has_private_bathroom,
+        has_terrace=has_terrace,
+    )
 
 
-def _find_card_for_link(link: Tag) -> Tag:
-    """Walk up from a room anchor to its enclosing single-listing card element."""
-    link_text = link.get_text(" ", strip=True)
-    if extract_price(link_text) is not None and link.find("img") is not None:
-        return link
+def _extract_card_price(attrs: dict[str, Any]) -> float | None:
+    marker = attrs.get("marker")
+    if isinstance(marker, dict):
+        label = marker.get("label")
+        if isinstance(label, dict) and isinstance(label.get("content"), str):
+            parsed = extract_price(label["content"])
+            if parsed is not None and parsed > 0:
+                return parsed
 
-    best: Tag = link
-    current: Tag | None = link.parent if isinstance(link.parent, Tag) else None
-    steps = 0
-    while current is not None and steps < 5:
-        if current.name in ("body", "html", "main"):
-            break
-        room_hrefs = {
-            urljoin(_BADI_BASE_URL, str(a.get("href") or "").strip())
-            for a in current.select('a[href*="/rooms/"], a[href*="/habitaciones/"]')
-            if a.get("href")
-        }
-        if len(room_hrefs) > 1:
-            break
-        best = current
-        if extract_price(current.get_text(" ", strip=True)) is not None and current.name in (
-            "article",
-            "li",
-        ):
-            break
-        current = current.parent if isinstance(current.parent, Tag) else None
-        steps += 1
-    return best
+    extra_info = attrs.get("extra_info")
+    if isinstance(extra_info, list):
+        for entry in extra_info:
+            if not isinstance(entry, dict):
+                continue
+            body = entry.get("body")
+            if isinstance(body, dict) and isinstance(body.get("content"), str):
+                # Strip strikethrough old price (e.g. "8̶0̶5̶ ̶€̶ 711 €/mes") and take the last price.
+                raw_text = body["content"]
+                tokens = raw_text.split()
+                non_struck = " ".join(
+                    tok for tok in tokens if not _STRIKETHROUGH_RE.search(tok)
+                )
+                parsed = extract_price(non_struck or raw_text)
+                if parsed is not None and parsed > 0:
+                    return parsed
+    return None
 
 
-def parse_badi_html(
-    html: str, default_zone: str = "Madrid"
-) -> list[RawListing]:
-    """Parse Badi search HTML (`__NEXT_DATA__` JSON or room cards) into `RawListing` objects."""
-    if not html:
-        return []
+def parse_badi_search_card(
+    card: dict[str, Any], default_zone: str = "Madrid"
+) -> RawListing | None:
+    """Parse a single `room_card` from `/v1/application/search/rooms` into a `RawListing`."""
+    if not isinstance(card, dict) or card.get("type") != "room_card":
+        return None
+    attrs = card.get("attributes")
+    if not isinstance(attrs, dict):
+        return None
 
-    soup = BeautifulSoup(html, "html.parser")
+    raw_id = attrs.get("room_id")
+    if raw_id is None or isinstance(raw_id, (bool, dict, list)):
+        return None
+    external_id = str(raw_id).strip()
+    if not external_id:
+        return None
 
-    next_data_script = soup.find("script", id="__NEXT_DATA__")
-    if next_data_script is not None:
-        raw_json = next_data_script.string or next_data_script.get_text()
-        if raw_json and raw_json.strip():
-            try:
-                parsed = json.loads(raw_json)
-                from_json = parse_badi_json(parsed, default_zone=default_zone)
-                if from_json:
-                    return from_json
-            except (json.JSONDecodeError, TypeError, ValueError):
-                pass
+    price = _extract_card_price(attrs)
+    if price is None or price <= 0:
+        return None
+
+    headline_obj = attrs.get("headline")
+    raw_title = (
+        str(headline_obj.get("content") or "").strip()
+        if isinstance(headline_obj, dict)
+        else ""
+    )
+    subheading_obj = attrs.get("subheading")
+    subheading = (
+        str(subheading_obj.get("content") or "").strip()
+        if isinstance(subheading_obj, dict)
+        else ""
+    )
+
+    is_entire = bool(_ENTIRE_SUBHEADING_RE.search(strip_accents(subheading)))
+    is_shared = not is_entire
+    if is_entire:
+        inferred = normalize_property_type(f"{raw_title} {subheading}")
+        property_type: PropertyTypeLiteral = (
+            inferred if inferred != "room" else "other"
+        )
+    else:
+        property_type = "room"
+
+    marker = attrs.get("marker") if isinstance(attrs.get("marker"), dict) else {}
+    latitude = _as_finite_float(marker.get("lat"))
+    longitude = _as_finite_float(marker.get("lng"))
+
+    zone, municipality = infer_zone_and_municipality(
+        f"{raw_title} {subheading}", fallback_zone=default_zone
+    )
+    title = raw_title or (
+        f"Habitación en {zone}" if is_shared else f"Piso completo en {zone}"
+    )
+
+    size_sqm = extract_sqm(subheading) or extract_sqm(raw_title)
+
+    max_roommates: int | None = None
+    if is_shared:
+        rm_match = _ROOMMATES_SUBHEADING_RE.search(strip_accents(subheading))
+        if rm_match:
+            max_roommates = int(rm_match.group(1))
+
+    pictures = attrs.get("pictures")
+    raw_urls: list[str] = []
+    if isinstance(pictures, dict) and isinstance(pictures.get("items"), list):
+        for item in pictures["items"]:
+            if isinstance(item, dict) and isinstance(item.get("url"), str):
+                raw_urls.append(item["url"])
+    image_urls = normalize_image_urls(raw_urls, base_url=_BADI_BASE_URL, limit=8)
+
+    label_texts = [
+        str(lbl.get("content") or "").strip()
+        for lbl in (attrs.get("labels") or [])
+        if isinstance(lbl, dict) and str(lbl.get("content") or "").strip()
+    ]
+    description = " · ".join(part for part in (subheading, *label_texts) if part)
+    rental_attrs = extract_rental_attributes(title, description, property_type)
+
+    return RawListing(
+        external_id=external_id,
+        source="badi",
+        url=f"{_BADI_BASE_URL}/es/rooms/{external_id}",
+        title=title[:500],
+        description=description[:2000],
+        property_type=property_type,
+        zone=zone,
+        municipality=municipality,
+        latitude=latitude,
+        longitude=longitude,
+        price=price,
+        size_sqm=size_sqm,
+        image_urls=image_urls,
+        is_shared=is_shared,
+        max_roommates=max_roommates,
+        has_private_bathroom=(
+            True if not is_shared else rental_attrs["has_private_bathroom"]  # type: ignore[arg-type]
+        ),
+        has_terrace=rental_attrs["has_terrace"],  # type: ignore[arg-type]
+    )
+
+
+def parse_badi_search_response(
+    payload: Any, default_zone: str = "Madrid"
+) -> tuple[list[RawListing], str | None]:
+    """Parse a `/v1/application/search/rooms` JSON payload into `(listings, next_token)`."""
+    if not isinstance(payload, dict):
+        return [], None
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return [], None
+
+    results = data.get("results")
+    if not isinstance(results, list):
+        return [], None
+
+    next_token_raw = data.get("next_token")
+    next_token = (
+        next_token_raw.strip()
+        if isinstance(next_token_raw, str) and next_token_raw.strip()
+        else None
+    )
 
     listings: list[RawListing] = []
     seen_ids: set[str] = set()
-
-    for link in soup.select('a[href*="/rooms/"], a[href*="/habitaciones/"]'):
-        raw_href = str(link.get("href") or "").strip()
-        if not raw_href:
+    for card in results:
+        parsed = parse_badi_search_card(card, default_zone=default_zone)
+        if parsed is None or parsed.external_id in seen_ids:
             continue
-        href = urljoin(_BADI_BASE_URL, raw_href)
-        external_id = _extract_id_from_url(href)
-        if external_id in seen_ids:
-            continue
+        seen_ids.add(parsed.external_id)
+        listings.append(parsed)
 
-        card = _find_card_for_link(link)
-        text = re.sub(r"\s+", " ", card.get_text(" ", strip=True))
-        price = extract_price(text)
-        if price is None or price <= 0:
-            continue
-
-        title_el = card.select_one("h1, h2, h3, h4, [class*='title']")
-        raw_title = (
-            re.sub(r"\s+", " ", title_el.get_text(" ", strip=True))
-            if title_el is not None
-            else re.sub(r"\s+", " ", link.get_text(" ", strip=True))
-        )
-        zone, municipality = infer_zone_and_municipality(
-            f"{raw_title} {text}", fallback_zone=default_zone
-        )
-        title = raw_title or f"Habitación en {zone}"
-        size_sqm = extract_sqm(text)
-        image_urls = extract_image_urls_from_html_element(
-            card, base_url=_BADI_BASE_URL, limit=8
-        )
-        attrs = extract_rental_attributes(title, text, "room")
-        has_elevator = _extract_bool_from_text(
-            text, _ELEVATOR_POSITIVE, _ELEVATOR_NEGATIVE
-        )
-        is_furnished = _extract_bool_from_text(
-            text, _FURNISHED_POSITIVE, _FURNISHED_NEGATIVE
-        )
-
-        seen_ids.add(external_id)
-        listings.append(
-            RawListing(
-                external_id=external_id,
-                source="badi",
-                url=href,
-                title=title[:500],
-                description=text[:1500],
-                property_type="room",
-                zone=zone,
-                municipality=municipality,
-                price=price,
-                size_sqm=size_sqm,
-                image_urls=image_urls,
-                is_shared=True,
-                max_roommates=attrs["max_roommates"],  # type: ignore[arg-type]
-                has_private_bathroom=attrs["has_private_bathroom"],  # type: ignore[arg-type]
-                has_terrace=attrs["has_terrace"],  # type: ignore[arg-type]
-                has_elevator=has_elevator,
-                is_furnished=is_furnished,
-            )
-        )
-
-    return listings
+    return listings, next_token
 
 
 class BadiConnector(BaseConnector):
-    """Polite direct HTTP connector for Badi room-rental listings in Madrid."""
+    """Direct JSON API connector for Badi rooms and entire apartments in Madrid."""
 
     name = "badi"
 
     def __init__(
         self,
+        bootstrap_url: str = _BADI_BOOTSTRAP_URL,
         api_url: str = _BADI_API_URL,
-        html_url: str = _BADI_HTML_URL,
+        detail_url_template: str = _BADI_ROOM_DETAIL_URL,
         timeout: float = _DEFAULT_TIMEOUT,
+        max_pages: int = _DEFAULT_MAX_PAGES,
+        fetch_details: bool = True,
+        max_detail_fetches: int = _DEFAULT_MAX_DETAIL_FETCHES,
     ) -> None:
+        self.bootstrap_url = bootstrap_url
         self.api_url = api_url
-        self.html_url = html_url
+        self.detail_url_template = detail_url_template
         self.timeout = timeout
+        self.max_pages = max(1, int(max_pages))
+        self.fetch_details = fetch_details
+        self.max_detail_fetches = max(0, int(max_detail_fetches))
+        self._cached_token: str | None = None
+        self._token_expires_at: float | None = None
 
     def is_configured(self, settings: Settings) -> bool:
         return True
+
+    def _get_guest_token(
+        self,
+        client: httpx.Client,
+        settings: Settings,
+        *,
+        force_refresh: bool = False,
+    ) -> str | None:
+        now = time.time()
+        if (
+            not force_refresh
+            and self._cached_token
+            and (self._token_expires_at is None or self._token_expires_at > now + 300)
+        ):
+            return self._cached_token
+
+        resp = client.get(
+            self.bootstrap_url,
+            headers=_polite_headers(
+                settings,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            ),
+        )
+        if _is_blocked_response(resp.status_code, resp.text):
+            logger.warning(
+                "BadiConnector bootstrap blocked (HTTP %d / anti-bot).",
+                resp.status_code,
+            )
+            return None
+        resp.raise_for_status()
+
+        token, expires_at = extract_badi_guest_token(resp.text)
+        if not token:
+            logger.warning(
+                "BadiConnector could not find guest access_token in bootstrap page."
+            )
+            return None
+
+        self._cached_token = token
+        self._token_expires_at = expires_at
+        return token
+
+    def _fetch_search_page(
+        self,
+        client: httpx.Client,
+        settings: Settings,
+        token: str,
+        cursor_token: str | None = None,
+    ) -> httpx.Response:
+        params: dict[str, Any] = dict(_MADRID_BOUNDS_PARAMS)
+        if cursor_token:
+            params["token"] = cursor_token
+
+        headers = {
+            **_polite_headers(settings, "application/json, text/plain, */*"),
+            "Authorization": f"Bearer {token}",
+        }
+        return client.get(self.api_url, params=params, headers=headers)
+
+    def _fetch_room_detail(
+        self,
+        client: httpx.Client,
+        settings: Settings,
+        token: str,
+        room_id: str,
+    ) -> RawListing | None:
+        url = self.detail_url_template.format(room_id=room_id)
+        headers = {
+            **_polite_headers(settings, "application/json, text/plain, */*"),
+            "Authorization": f"Bearer {token}",
+        }
+        try:
+            resp = client.get(url, headers=headers)
+            if not resp.is_success:
+                return None
+            return parse_badi_room_detail(resp.json())
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("BadiConnector detail fetch failed for room %s: %s", room_id, exc)
+            return None
 
     def fetch(
         self, searches: list[SearchProfile], settings: Settings
@@ -656,64 +772,83 @@ class BadiConnector(BaseConnector):
                 timeout=self.timeout,
                 follow_redirects=True,
             ) as client:
-                # 1. Try public JSON search endpoint first.
-                try:
-                    api_resp = client.get(
-                        self.api_url,
-                        params=_MADRID_SEARCH_PARAMS,
-                        headers=_polite_headers(
-                            settings, accept="application/json, text/plain, */*"
-                        ),
-                    )
-                    if _is_blocked_response(api_resp.status_code, api_resp.text):
-                        logger.warning(
-                            "BadiConnector JSON endpoint blocked (HTTP %d); falling back to HTML.",
-                            api_resp.status_code,
-                        )
-                    elif api_resp.is_success:
-                        listings = parse_badi_json(api_resp.json())
-                        if listings:
-                            logger.info(
-                                "BadiConnector parsed %d listings from JSON API.",
-                                len(listings),
-                            )
-                            return listings
-                        logger.info(
-                            "BadiConnector JSON endpoint returned 0 listings; falling back to HTML."
-                        )
-                    else:
-                        logger.warning(
-                            "BadiConnector JSON endpoint returned HTTP %d; falling back to HTML.",
-                            api_resp.status_code,
-                        )
-                except (httpx.HTTPError, ValueError) as exc:
-                    logger.warning(
-                        "BadiConnector JSON endpoint error (%s); falling back to HTML.",
-                        exc,
-                    )
-
-                # 2. Fall back to HTML search page (__NEXT_DATA__ or room cards).
-                html_resp = client.get(
-                    self.html_url,
-                    headers=_polite_headers(
-                        settings,
-                        accept="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    ),
-                )
-                if _is_blocked_response(html_resp.status_code, html_resp.text):
-                    logger.warning(
-                        "BadiConnector HTML fallback encountered HTTP %d / anti-bot protection; returning [].",
-                        html_resp.status_code,
-                    )
+                token = self._get_guest_token(client, settings)
+                if not token:
                     return []
-                html_resp.raise_for_status()
 
-                listings = parse_badi_html(html_resp.text)
+                cards_by_id: dict[str, RawListing] = {}
+                cursor: str | None = None
+                seen_cursors: set[str] = set()
+
+                for page_idx in range(self.max_pages):
+                    resp = self._fetch_search_page(client, settings, token, cursor)
+
+                    # Refresh guest token once if expired / rejected on first attempt.
+                    if resp.status_code == 401 and page_idx == 0:
+                        refreshed = self._get_guest_token(
+                            client, settings, force_refresh=True
+                        )
+                        if not refreshed:
+                            return []
+                        token = refreshed
+                        resp = self._fetch_search_page(client, settings, token, cursor)
+
+                    if _is_blocked_response(resp.status_code, resp.text):
+                        logger.warning(
+                            "BadiConnector search API blocked (HTTP %d).",
+                            resp.status_code,
+                        )
+                        break
+
+                    if not resp.is_success:
+                        logger.warning(
+                            "BadiConnector search API returned HTTP %d on page %d.",
+                            resp.status_code,
+                            page_idx + 1,
+                        )
+                        break
+
+                    page_listings, next_cursor = parse_badi_search_response(resp.json())
+                    if not page_listings:
+                        break
+
+                    for item in page_listings:
+                        cards_by_id.setdefault(item.external_id, item)
+
+                    if not next_cursor or next_cursor in seen_cursors:
+                        break
+                    seen_cursors.add(next_cursor)
+                    cursor = next_cursor
+
+                if not cards_by_id:
+                    return []
+
+                if not self.fetch_details or self.max_detail_fetches <= 0:
+                    listings = list(cards_by_id.values())
+                    logger.info(
+                        "BadiConnector fetched %d listings from search API (cards only).",
+                        len(listings),
+                    )
+                    return listings
+
+                enriched: list[RawListing] = []
+                detail_attempts = 0
+                for room_id, card_listing in cards_by_id.items():
+                    if detail_attempts < self.max_detail_fetches:
+                        detail_attempts += 1
+                        detailed = self._fetch_room_detail(
+                            client, settings, token, room_id
+                        )
+                        enriched.append(detailed if detailed is not None else card_listing)
+                    else:
+                        enriched.append(card_listing)
+
                 logger.info(
-                    "BadiConnector parsed %d listings from HTML fallback.",
-                    len(listings),
+                    "BadiConnector fetched %d listings (%d detail requests).",
+                    len(enriched),
+                    detail_attempts,
                 )
-                return listings
+                return enriched
         except httpx.HTTPError as exc:
             logger.warning("BadiConnector HTTP error: %s", exc)
             return []

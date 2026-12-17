@@ -116,6 +116,44 @@ def test_check_public_connectors_ok_and_antibot_warn() -> None:
     assert "anti-bot" in results["Conector Badi"].detail.lower()
 
 
+def test_check_public_connectors_badi_json_ok() -> None:
+    settings = Settings(_env_file=None)
+    bootstrap_html = (
+        '<script>window.$REACTBASE_STATE = {"Auth":{"access_token":"tok_ok"}};</script>'
+    )
+    badi_payload = {
+        "data": {
+            "results": [
+                {
+                    "type": "room_card",
+                    "attributes": {
+                        "room_id": 1001,
+                        "marker": {"lat": 40.42, "lng": -3.70, "label": {"content": "650 €"}},
+                        "headline": {"content": "Habitación en Sol"},
+                        "subheading": {"content": "HABITACIÓN PRIVADA · 2 COMPAÑEROS DE PISO"},
+                    },
+                }
+            ]
+        }
+    }
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://homiii.com/wp-json/homiii/v1/habitaciones_ver").mock(
+            return_value=httpx.Response(200, json=[{"id": "1"}])
+        )
+        mock.get("https://badi.com/es/s/Madrid--Espa%C3%B1a").mock(
+            return_value=httpx.Response(200, text=bootstrap_html)
+        )
+        mock.get("https://api.badiapp.com/v1/application/search/rooms").mock(
+            return_value=httpx.Response(200, json=badi_payload)
+        )
+
+        results = {r.service: r for r in check_public_connectors(settings)}
+
+    assert results["Conector Badi"].status == "ok"
+    assert "1 anuncios" in results["Conector Badi"].detail
+
+
 def test_run_doctor_checks_without_public_scrapers(tmp_path: Path) -> None:
     db_file = tmp_path / "doctor_full.db"
     db_url = f"sqlite:///{db_file.as_posix()}"
