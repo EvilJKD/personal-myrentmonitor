@@ -71,6 +71,7 @@ class Listing(Base):
     max_roommates: Mapped[int | None] = mapped_column(Integer, nullable=True)
     has_private_bathroom: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     has_terrace: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    available_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, index=True
     )
@@ -429,6 +430,7 @@ class RawListing(BaseModel):
     max_roommates: int | None = Field(default=None, ge=0)
     has_private_bathroom: bool | None = None
     has_terrace: bool | None = None
+    available_from: date | None = None
     fingerprint: str | None = None
 
 

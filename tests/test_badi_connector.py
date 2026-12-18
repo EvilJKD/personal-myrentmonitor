@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 
 import pytest
 import respx
@@ -135,6 +136,7 @@ def test_parse_badi_search_response_rooms_and_entire_places() -> None:
     assert flat.zone == "Tetuan"
     assert flat.max_roommates is None
     assert flat.has_private_bathroom is True
+    assert flat.available_from == date(2026, 12, 17)
 
 
 def test_parse_badi_room_detail_room_and_entire_apartments() -> None:
@@ -148,6 +150,7 @@ def test_parse_badi_room_detail_room_and_entire_apartments() -> None:
         "postal_code": "28007",
         "latitude": 40.405958,
         "longitude": -3.678643,
+        "available_from": "2027-01-15",
         "place_type": 1,
         "size": 14,
         "flat_size": 105,
@@ -198,6 +201,7 @@ def test_parse_badi_room_detail_room_and_entire_apartments() -> None:
     assert room.zone == "Retiro"
     assert room.municipality == "Madrid"
     assert room.address == "Calle de Valderribas, Madrid, España"
+    assert room.available_from == date(2027, 1, 15)
     assert room.has_elevator is False
     assert room.is_furnished is True
     assert room.has_private_bathroom is True

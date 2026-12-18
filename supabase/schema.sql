@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS public.listings (
     max_roommates INTEGER,
     has_private_bathroom BOOLEAN,
     has_terrace BOOLEAN,
+    available_from DATE,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

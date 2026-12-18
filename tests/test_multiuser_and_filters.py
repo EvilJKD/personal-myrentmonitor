@@ -719,3 +719,72 @@ def test_user_profile_signup_fields_and_update_keeps_email_immutable(
     assert updated.telegram_username == "laura_g"
     assert updated.telegram_chat_id == "123456"
     assert updated.monthly_budget == 1100.0
+
+
+def test_local_auth_bypass_only_allowed_on_localhost_never_deployed() -> None:
+    from myrentmonitor.auth import is_local_auth_bypass_allowed
+
+    supabase_cfg = Settings(
+        _env_file=None,
+        supabase_url="https://demo.supabase.co",
+        supabase_anon_key="anon-key",
+        allow_local_auth_bypass=False,
+    )
+    supabase_bypass_cfg = Settings(
+        _env_file=None,
+        supabase_url="https://demo.supabase.co",
+        supabase_anon_key="anon-key",
+        allow_local_auth_bypass=True,
+    )
+    local_only_cfg = Settings(_env_file=None, allow_local_auth_bypass=False)
+
+    # With Supabase configured and bypass off -> blocked even on localhost
+    assert (
+        is_local_auth_bypass_allowed(
+            supabase_cfg, request_host="localhost:8501", environ={}
+        )
+        is False
+    )
+
+    # With bypass enabled on localhost / 127.0.0.1 / [::1] -> allowed
+    for local_host in ("localhost:8501", "127.0.0.1:8501", "[::1]:8501", "localhost"):
+        assert (
+            is_local_auth_bypass_allowed(
+                supabase_bypass_cfg, request_host=local_host, environ={}
+            )
+            is True
+        )
+
+    # Without Supabase configured on localhost -> allowed
+    assert (
+        is_local_auth_bypass_allowed(
+            local_only_cfg, request_host="localhost:8501", environ={}
+        )
+        is True
+    )
+
+    # On any non-localhost domain -> NEVER allowed, even with bypass=True
+    for public_host in ("myrentmonitor.streamlit.app", "app.example.com:443", "192.168.1.20:8501"):
+        assert (
+            is_local_auth_bypass_allowed(
+                supabase_bypass_cfg, request_host=public_host, environ={}
+            )
+            is False
+        )
+        assert (
+            is_local_auth_bypass_allowed(
+                local_only_cfg, request_host=public_host, environ={}
+            )
+            is False
+        )
+
+    # On any deployed/cloud env var -> NEVER allowed, even on localhost with bypass=True
+    for env_key in ("STREAMLIT_SHARING_MODE", "RENDER", "FLY_APP_NAME", "RAILWAY_ENVIRONMENT", "VERCEL"):
+        assert (
+            is_local_auth_bypass_allowed(
+                supabase_bypass_cfg,
+                request_host="localhost:8501",
+                environ={env_key: "1"},
+            )
+            is False
+        )

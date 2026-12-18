@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import date
 from typing import Any
 
 import httpx
@@ -60,6 +61,44 @@ def _parse_float(value: Any) -> float | None:
         return float(text)
     except ValueError:
         return None
+
+
+def _parse_homiii_availability(value: Any) -> date | None:
+    """Parse Homiii `proxima_disponibilidad` strings (`YYYY-MM-DD`, `DD/MM/YYYY`, or immediate)."""
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+
+    iso_match = re.search(r"(\d{4})-(\d{2})-(\d{2})", cleaned)
+    if iso_match:
+        try:
+            return date(
+                int(iso_match.group(1)),
+                int(iso_match.group(2)),
+                int(iso_match.group(3)),
+            )
+        except ValueError:
+            return None
+
+    dmy_match = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", cleaned)
+    if dmy_match:
+        try:
+            return date(
+                int(dmy_match.group(3)),
+                int(dmy_match.group(2)),
+                int(dmy_match.group(1)),
+            )
+        except ValueError:
+            return None
+
+    lowered = cleaned.lower()
+    if any(tok in lowered for tok in ("inmediata", "disponible", "ahora", "hoy")):
+        return date.today()
+    return None
 
 
 def _extract_address_from_building(edificio: str) -> str | None:
@@ -178,6 +217,7 @@ def parse_homiii_json(payload: Any) -> list[RawListing]:
             has_elevator = True
 
         address = _extract_address_from_building(edificio)
+        available_from = _parse_homiii_availability(avail)
         url = f"{HOMIII_BASE_URL}/alojamiento/{external_id}"
 
         seen_ids.add(external_id)
@@ -201,6 +241,7 @@ def parse_homiii_json(payload: Any) -> list[RawListing]:
                 max_roommates=attrs["max_roommates"],
                 has_private_bathroom=attrs["has_private_bathroom"],
                 has_terrace=attrs["has_terrace"],
+                available_from=available_from,
             )
         )
 

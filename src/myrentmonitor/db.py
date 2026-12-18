@@ -90,6 +90,7 @@ _MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("max_roommates", "INTEGER"),
         ("has_private_bathroom", "BOOLEAN"),
         ("has_terrace", "BOOLEAN"),
+        ("available_from", "DATE"),
     ],
     "sent_alerts": [
         ("user_id", "VARCHAR(64)"),
@@ -193,6 +194,7 @@ def upsert_listing(
             max_roommates=raw.max_roommates,
             has_private_bathroom=raw.has_private_bathroom,
             has_terrace=raw.has_terrace,
+            available_from=raw.available_from,
             is_active=True,
             first_seen_at=now,
             last_seen_at=now,
@@ -265,6 +267,8 @@ def upsert_listing(
         existing.has_private_bathroom = raw.has_private_bathroom
     if raw.has_terrace is not None:
         existing.has_terrace = raw.has_terrace
+    if raw.available_from is not None:
+        existing.available_from = raw.available_from
     existing.is_active = True
     existing.last_seen_at = now
 

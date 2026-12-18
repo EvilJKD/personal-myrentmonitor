@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import httpx
 import respx
 
@@ -105,6 +107,7 @@ def test_parse_homiii_json_extracts_fields_and_skips_invalid() -> None:
     assert first.is_furnished is True
     assert first.max_roommates == 4
     assert first.image_urls == ["https://homiii.com/wp-content/uploads/2025/06/room1.jpg"]
+    assert first.available_from == date(2026, 12, 17)
     assert "Gastos incluidos" in first.description
     assert "<div>" not in first.description
 
@@ -139,7 +142,7 @@ def test_homiii_connector_fetch_success_and_error_handling() -> None:
     assert err_items == []
 
 
-def test_get_enabled_connectors_only_registers_homiii_and_badi() -> None:
+def test_get_enabled_connectors_registers_all_public_connectors() -> None:
     enabled = get_enabled_connectors(Settings(_env_file=None))
     names = {c.name for c in enabled}
-    assert names == {"homiii", "badi"}
+    assert names == {"homiii", "badi", "madrideasy", "erasmusplay", "aluni"}

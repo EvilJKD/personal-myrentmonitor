@@ -10,6 +10,10 @@ from sqlalchemy import inspect, text
 
 from myrentmonitor.auth import SupabaseAuthClient
 from myrentmonitor.config import Settings
+from myrentmonitor.connectors.aluni import (
+    ALUNI_SEARCH_API_URL,
+    build_aluni_search_payload,
+)
 from myrentmonitor.connectors.badi import (
     _BADI_API_URL,
     _BADI_BOOTSTRAP_URL,
@@ -19,7 +23,9 @@ from myrentmonitor.connectors.badi import (
     extract_badi_guest_token,
     parse_badi_search_response,
 )
+from myrentmonitor.connectors.erasmusplay import ERASMUSPLAY_COUNT_API_URL
 from myrentmonitor.connectors.homiii import HOMIII_API_URL
+from myrentmonitor.connectors.madrideasy import MADRIDEASY_SEARCH_API_URL
 from myrentmonitor.db import get_engine
 
 CheckStatus = Literal["ok", "warn", "fail", "skipped"]
@@ -219,7 +225,7 @@ def check_overpass(settings: Settings) -> CheckResult:
 
 
 def check_public_connectors(settings: Settings) -> list[CheckResult]:
-    """Probe public HTTP reachability for Homiii and Badi."""
+    """Probe public HTTP reachability for Homiii, Badi, and MadridEasy."""
     headers = _polite_headers(
         settings,
         "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -321,6 +327,136 @@ def check_public_connectors(settings: Settings) -> list[CheckResult]:
                 )
             )
 
+        # 3. MadridEasy JSON search API
+        try:
+            resp = client.get(
+                MADRIDEASY_SEARCH_API_URL,
+                params={"output": "json", "type[]": "AP,RM", "page": "1"},
+                headers={
+                    **_polite_headers(settings, "application/json, text/plain, */*"),
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                paging = payload.get("paging") if isinstance(payload, dict) else {}
+                total_count = paging.get("count") if isinstance(paging, dict) else None
+                detail = (
+                    f"API JSON accesible ({total_count} anuncios activos)"
+                    if total_count is not None
+                    else "API JSON accesible (HTTP 200)"
+                )
+                results.append(
+                    CheckResult(
+                        service="Conector MadridEasy",
+                        status="ok",
+                        detail=detail,
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector MadridEasy",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector MadridEasy",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 4. Erasmus Play JSON search API
+        try:
+            resp = client.get(
+                ERASMUSPLAY_COUNT_API_URL,
+                params={"language": "es", "area": "madrid"},
+                headers={
+                    **_polite_headers(settings, "application/json, text/plain, */*"),
+                    "Referer": "https://erasmusplay.com/es/search/madrid.html",
+                },
+            )
+            if resp.status_code == 200:
+                raw_text = resp.text.strip()
+                detail = (
+                    f"API JSON accesible ({raw_text} anuncios activos en Madrid)"
+                    if raw_text.isdigit()
+                    else "API JSON accesible (HTTP 200)"
+                )
+                results.append(
+                    CheckResult(
+                        service="Conector Erasmus Play",
+                        status="ok",
+                        detail=detail,
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Erasmus Play",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Erasmus Play",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 5. Aluni JSON search API
+        try:
+            resp = client.post(
+                ALUNI_SEARCH_API_URL,
+                json=build_aluni_search_payload(todas=False),
+                headers={
+                    **_polite_headers(settings, "application/json, text/plain, */*"),
+                    "Referer": "https://www.aluni.net/es/buscar/madrid",
+                },
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                total_habs = (
+                    payload.get("totalHabitaciones")
+                    if isinstance(payload, dict)
+                    else None
+                )
+                detail = (
+                    f"API JSON accesible ({total_habs} habitaciones activas en Madrid)"
+                    if isinstance(total_habs, int)
+                    else "API JSON accesible (HTTP 200)"
+                )
+                results.append(
+                    CheckResult(
+                        service="Conector Aluni",
+                        status="ok",
+                        detail=detail,
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Aluni",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Aluni",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
     return results
 
 
@@ -338,4 +474,91 @@ def run_doctor_checks(
     ]
     if include_public_scrapers:
         results.extend(check_public_connectors(settings))
+        # 4. Erasmus Play JSON search API
+        try:
+            resp = client.get(
+                ERASMUSPLAY_COUNT_API_URL,
+                params={"language": "es", "area": "madrid"},
+                headers={
+                    **_polite_headers(settings, "application/json, text/plain, */*"),
+                    "Referer": "https://erasmusplay.com/es/search/madrid.html",
+                },
+            )
+            if resp.status_code == 200:
+                raw_text = resp.text.strip()
+                detail = (
+                    f"API JSON accesible ({raw_text} anuncios activos en Madrid)"
+                    if raw_text.isdigit()
+                    else "API JSON accesible (HTTP 200)"
+                )
+                results.append(
+                    CheckResult(
+                        service="Conector Erasmus Play",
+                        status="ok",
+                        detail=detail,
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Erasmus Play",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Erasmus Play",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 5. Aluni JSON search API
+        try:
+            resp = client.post(
+                ALUNI_SEARCH_API_URL,
+                json=build_aluni_search_payload(todas=False),
+                headers={
+                    **_polite_headers(settings, "application/json, text/plain, */*"),
+                    "Referer": "https://www.aluni.net/es/buscar/madrid",
+                },
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                total_habs = (
+                    payload.get("totalHabitaciones")
+                    if isinstance(payload, dict)
+                    else None
+                )
+                detail = (
+                    f"API JSON accesible ({total_habs} habitaciones activas en Madrid)"
+                    if isinstance(total_habs, int)
+                    else "API JSON accesible (HTTP 200)"
+                )
+                results.append(
+                    CheckResult(
+                        service="Conector Aluni",
+                        status="ok",
+                        detail=detail,
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Aluni",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Aluni",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
     return results

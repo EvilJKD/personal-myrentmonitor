@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import uuid
+from collections.abc import Mapping
 from typing import Any, Literal
 
 import httpx
@@ -13,6 +15,58 @@ from myrentmonitor.config import Settings
 AuthMode = Literal["supabase", "local"]
 
 _LOCAL_NAMESPACE = uuid.NAMESPACE_DNS
+
+_LOCAL_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+_DEPLOYED_ENV_VARS = (
+    "STREAMLIT_SHARING_MODE",
+    "STREAMLIT_CLOUD",
+    "RENDER",
+    "FLY_APP_NAME",
+    "RAILWAY_ENVIRONMENT",
+    "VERCEL",
+    "K_SERVICE",
+    "DYNO",
+    "HEROKU_APP_NAME",
+    "GITHUB_ACTIONS",
+    "CI",
+)
+
+
+def _extract_hostname(host_header: str) -> str:
+    """Extract normalized lowercase hostname from an HTTP Host header."""
+    cleaned = host_header.strip().lower()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("["):
+        end = cleaned.find("]")
+        return cleaned[1:end] if end != -1 else cleaned
+    return cleaned.rsplit(":", 1)[0]
+
+
+def is_local_auth_bypass_allowed(
+    settings: Settings,
+    request_host: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> bool:
+    """Return True only when running strictly on localhost (never in deployed environments).
+
+    Defense in depth:
+    1. Always False if any standard cloud/deployment environment variable is set.
+    2. Always False if an HTTP Host header is present and is not localhost/127.0.0.1/::1.
+    3. Allowed only if `ALLOW_LOCAL_AUTH_BYPASS=true` or Supabase Auth is unconfigured.
+    """
+    env = os.environ if environ is None else environ
+    if any(str(env.get(var, "")).strip() for var in _DEPLOYED_ENV_VARS):
+        return False
+
+    if request_host is not None and request_host.strip():
+        hostname = _extract_hostname(request_host)
+        if hostname not in _LOCAL_HOSTNAMES:
+            return False
+
+    if settings.allow_local_auth_bypass:
+        return True
+    return not SupabaseAuthClient.is_supabase_configured(settings)
 
 
 class AuthUser(BaseModel):

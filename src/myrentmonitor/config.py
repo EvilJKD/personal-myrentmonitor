@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     # Supabase Auth
     supabase_url: str | None = None
     supabase_anon_key: str | None = None
+    allow_local_auth_bypass: bool = False
 
     # Google Gemini
     gemini_api_key: str | None = None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 
@@ -153,6 +154,11 @@ def dashboard_command(
         "--headless",
         help="Inicia Streamlit sin abrir el navegador automáticamente.",
     ),
+    local_bypass: bool = typer.Option(
+        False,
+        "--local-bypass",
+        help="Permite entrar sin cuenta SOLO en 127.0.0.1/localhost (nunca usar en deploy).",
+    ),
 ) -> None:
     """Lanza el dashboard interactivo de Streamlit."""
     cmd = [
@@ -167,11 +173,16 @@ def dashboard_command(
     if headless:
         cmd.extend(["--server.headless", "true"])
 
+    env = os.environ.copy()
+    if local_bypass:
+        cmd.extend(["--server.address", "127.0.0.1"])
+        env["ALLOW_LOCAL_AUTH_BYPASS"] = "true"
+
     console.print(
         f"[bold green]Iniciando MyRentMonitor Dashboard[/bold green] en "
         f"[cyan]http://localhost:{port}[/cyan] ..."
     )
-    raise SystemExit(subprocess.call(cmd))
+    raise SystemExit(subprocess.call(cmd, env=env))
 
 
 @app.command("stats")

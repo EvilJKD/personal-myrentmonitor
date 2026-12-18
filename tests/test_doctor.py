@@ -106,14 +106,29 @@ def test_check_public_connectors_ok_and_antibot_warn() -> None:
         mock.get("https://badi.com/es/s/Madrid--Espa%C3%B1a").mock(
             return_value=httpx.Response(403, text="Attention Required! | Cloudflare")
         )
+        mock.get("https://madrideasy.com/es/search").mock(
+            return_value=httpx.Response(200, json={"paging": {"count": 624}})
+        )
+        mock.get("https://erasmusplay.com/proxy/back/v1/accommodations/count").mock(
+            return_value=httpx.Response(200, text="28534")
+        )
+        mock.post("https://www.aluni.net/es/buscador/crear-consulta").mock(
+            return_value=httpx.Response(200, json={"totalHabitaciones": 3578})
+        )
 
         results = {r.service: r for r in check_public_connectors(settings)}
 
-    assert len(results) == 2
+    assert len(results) == 5
     assert results["Conector Homiii"].status == "ok"
     assert "2 habitaciones" in results["Conector Homiii"].detail
     assert results["Conector Badi"].status == "warn"
     assert "anti-bot" in results["Conector Badi"].detail.lower()
+    assert results["Conector MadridEasy"].status == "ok"
+    assert "624 anuncios" in results["Conector MadridEasy"].detail
+    assert results["Conector Erasmus Play"].status == "ok"
+    assert "28534 anuncios" in results["Conector Erasmus Play"].detail
+    assert results["Conector Aluni"].status == "ok"
+    assert "3578 habitaciones" in results["Conector Aluni"].detail
 
 
 def test_check_public_connectors_badi_json_ok() -> None:
@@ -147,11 +162,22 @@ def test_check_public_connectors_badi_json_ok() -> None:
         mock.get("https://api.badiapp.com/v1/application/search/rooms").mock(
             return_value=httpx.Response(200, json=badi_payload)
         )
+        mock.get("https://madrideasy.com/es/search").mock(
+            return_value=httpx.Response(200, json={"paging": {"count": 10}})
+        )
+        mock.get("https://erasmusplay.com/proxy/back/v1/accommodations/count").mock(
+            return_value=httpx.Response(200, text="1234")
+        )
+        mock.post("https://www.aluni.net/es/buscador/crear-consulta").mock(
+            return_value=httpx.Response(200, json={"totalHabitaciones": 900})
+        )
 
         results = {r.service: r for r in check_public_connectors(settings)}
 
     assert results["Conector Badi"].status == "ok"
     assert "1 anuncios" in results["Conector Badi"].detail
+    assert results["Conector Erasmus Play"].status == "ok"
+    assert results["Conector Aluni"].status == "ok"
 
 
 def test_run_doctor_checks_without_public_scrapers(tmp_path: Path) -> None:

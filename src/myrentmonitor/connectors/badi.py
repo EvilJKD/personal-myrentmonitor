@@ -17,6 +17,7 @@ import logging
 import math
 import re
 import time
+from datetime import date
 from typing import Any
 
 import httpx
@@ -74,6 +75,63 @@ _ROOMMATES_SUBHEADING_RE = re.compile(
     re.IGNORECASE,
 )
 _STRIKETHROUGH_RE = re.compile(r"[\u0336\u0335\u0334]")
+
+_BADI_MONTHS: dict[str, int] = {
+    "jan": 1, "ene": 1, "enero": 1, "january": 1,
+    "feb": 2, "febrero": 2, "february": 2,
+    "mar": 3, "marzo": 3, "march": 3,
+    "apr": 4, "abr": 4, "abril": 4, "april": 4,
+    "may": 5, "mayo": 5,
+    "jun": 6, "junio": 6, "june": 6,
+    "jul": 7, "julio": 7, "july": 7,
+    "aug": 8, "ago": 8, "agosto": 8, "august": 8,
+    "sep": 9, "sept": 9, "septiembre": 9, "september": 9,
+    "oct": 10, "octubre": 10, "october": 10,
+    "nov": 11, "noviembre": 11, "november": 11,
+    "dec": 12, "dic": 12, "diciembre": 12, "december": 12,
+}
+
+
+def _parse_badi_date(value: Any) -> date | None:
+    """Parse Badi `available_from` strings (ISO or card labels like 'Desde 17 Dec 2026')."""
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+
+    iso_match = re.search(r"(\d{4})-(\d{2})-(\d{2})", cleaned)
+    if iso_match:
+        try:
+            return date(
+                int(iso_match.group(1)),
+                int(iso_match.group(2)),
+                int(iso_match.group(3)),
+            )
+        except ValueError:
+            return None
+
+    lowered = strip_accents(cleaned)
+    if any(tok in lowered for tok in ("disponible ahora", "available now", "inmediat")):
+        return date.today()
+
+    label_match = re.search(
+        r"(\d{1,2})\s+(?:de\s+)?([a-z]{3,10})(?:\s+(?:de\s+)?(\d{4}))?",
+        lowered,
+    )
+    if label_match:
+        day = int(label_match.group(1))
+        month = _BADI_MONTHS.get(label_match.group(2))
+        year = int(label_match.group(3)) if label_match.group(3) else date.today().year
+        if month is not None:
+            try:
+                return date(year, month, day)
+            except ValueError:
+                return None
+
+    return None
 
 
 def _is_blocked_response(status_code: int, body: str) -> bool:
@@ -462,6 +520,7 @@ def parse_badi_room_detail(
         has_terrace = attrs["has_terrace"]  # type: ignore[assignment]
 
     image_urls = _extract_detail_images(detail, limit=8)
+    available_from = _parse_badi_date(detail.get("available_from"))
     url = f"{_BADI_BASE_URL}/es/rooms/{external_id}"
 
     return RawListing(
@@ -487,6 +546,7 @@ def parse_badi_room_detail(
         max_roommates=max_roommates,
         has_private_bathroom=has_private_bathroom,
         has_terrace=has_terrace,
+        available_from=available_from,
     )
 
 
@@ -594,6 +654,12 @@ def parse_badi_search_card(
         for lbl in (attrs.get("labels") or [])
         if isinstance(lbl, dict) and str(lbl.get("content") or "").strip()
     ]
+    available_from: date | None = None
+    for lbl in label_texts:
+        parsed_avail = _parse_badi_date(lbl)
+        if parsed_avail is not None:
+            available_from = parsed_avail
+            break
     description = " · ".join(part for part in (subheading, *label_texts) if part)
     rental_attrs = extract_rental_attributes(title, description, property_type)
 
@@ -617,6 +683,7 @@ def parse_badi_search_card(
             True if not is_shared else rental_attrs["has_private_bathroom"]  # type: ignore[arg-type]
         ),
         has_terrace=rental_attrs["has_terrace"],  # type: ignore[arg-type]
+        available_from=available_from,
     )
 
 
