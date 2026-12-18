@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 import httpx
+from bs4 import BeautifulSoup
 from pydantic import BaseModel
 from sqlalchemy import inspect, text
 
@@ -13,6 +14,12 @@ from myrentmonitor.config import Settings
 from myrentmonitor.connectors.aluni import (
     ALUNI_SEARCH_API_URL,
     build_aluni_search_payload,
+)
+from myrentmonitor.connectors.avalon import (
+    AVALON_PROMOTIONS_API_URL,
+    _avalon_headers,
+    _is_madrid_promotion,
+    parse_avalon_response,
 )
 from myrentmonitor.connectors.badi import (
     _BADI_API_URL,
@@ -23,14 +30,43 @@ from myrentmonitor.connectors.badi import (
     extract_badi_guest_token,
     parse_badi_search_response,
 )
+from myrentmonitor.connectors.becasa import (
+    BECASA_SUBVIVIENDA_API_URL,
+    _becasa_headers,
+)
 from myrentmonitor.connectors.comunidad_madrid import (
     COMUNIDAD_MADRID_AJAX_PARAMS,
     COMUNIDAD_MADRID_SEARCH_URL,
     parse_comunidad_madrid_ajax_response,
 )
 from myrentmonitor.connectors.erasmusplay import ERASMUSPLAY_COUNT_API_URL
+from myrentmonitor.connectors.helphousing import (
+    HELPHOUSING_SEARCH_API_URL,
+    _helphousing_headers,
+    build_helphousing_search_payload,
+    parse_helphousing_response,
+)
 from myrentmonitor.connectors.homiii import HOMIII_API_URL
 from myrentmonitor.connectors.madrideasy import MADRIDEASY_SEARCH_API_URL
+from myrentmonitor.connectors.nestar import (
+    NESTAR_FLATS_API_URL,
+    _nestar_headers,
+    build_nestar_search_payload,
+    parse_nestar_response,
+)
+from myrentmonitor.connectors.testa import (
+    TESTA_PROMOS_API_URL,
+    _clean_html_text,
+    _is_testa_madrid_promo,
+    _testa_headers,
+    parse_testa_response,
+)
+from myrentmonitor.connectors.vivenio import (
+    VIVENIO_SEARCH_API_URL,
+    _vivenio_headers,
+    build_vivenio_search_form,
+    parse_vivenio_search_html,
+)
 from myrentmonitor.db import get_engine
 
 CheckStatus = Literal["ok", "warn", "fail", "skipped"]
@@ -230,7 +266,7 @@ def check_overpass(settings: Settings) -> CheckResult:
 
 
 def check_public_connectors(settings: Settings) -> list[CheckResult]:
-    """Probe public HTTP reachability for all six public rental connectors."""
+    """Probe public HTTP reachability for all twelve public rental connectors."""
     headers = _polite_headers(
         settings,
         "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -493,6 +529,302 @@ def check_public_connectors(settings: Settings) -> list[CheckResult]:
             results.append(
                 CheckResult(
                     service="Conector Comunidad de Madrid",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 7. helpHousing JSON search API
+        try:
+            resp = client.post(
+                HELPHOUSING_SEARCH_API_URL,
+                json=build_helphousing_search_payload(),
+                headers=_helphousing_headers(settings),
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                if isinstance(payload, dict) and isinstance(payload.get("results"), list):
+                    listings = parse_helphousing_response(payload)
+                    results.append(
+                        CheckResult(
+                            service="Conector helpHousing",
+                            status="ok",
+                            detail=f"API JSON accesible ({len(listings)} alojamientos activos en Madrid)",
+                        )
+                    )
+                else:
+                    results.append(
+                        CheckResult(
+                            service="Conector helpHousing",
+                            status="warn",
+                            detail="Respuesta JSON inesperada (sin lista 'results')",
+                        )
+                    )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector helpHousing",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector helpHousing",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 8. Be Casa Apartments WordPress REST catalog API
+        try:
+            resp = client.get(
+                BECASA_SUBVIVIENDA_API_URL,
+                params={"per_page": 100, "lang": "es"},
+                headers=_becasa_headers(settings),
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                if isinstance(payload, list):
+                    results.append(
+                        CheckResult(
+                            service="Conector Be Casa",
+                            status="ok",
+                            detail=f"API JSON accesible ({len(payload)} subviviendas ES en catálogo)",
+                        )
+                    )
+                else:
+                    results.append(
+                        CheckResult(
+                            service="Conector Be Casa",
+                            status="warn",
+                            detail="Respuesta JSON inesperada (se esperaba lista)",
+                        )
+                    )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Be Casa",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Be Casa",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 9. Avalon JSON promotions API
+        try:
+            resp = client.get(
+                AVALON_PROMOTIONS_API_URL,
+                headers=_avalon_headers(settings, accept="application/json"),
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+                    madrid_promos = [
+                        item
+                        for item in payload["data"]
+                        if isinstance(item, dict)
+                        and _is_madrid_promotion(
+                            item["_source"]
+                            if isinstance(item.get("_source"), dict)
+                            else item
+                        )
+                    ]
+                    avail_listings = parse_avalon_response(payload)
+                    results.append(
+                        CheckResult(
+                            service="Conector Avalon",
+                            status="ok",
+                            detail=(
+                                f"API JSON accesible ({len(madrid_promos)} promociones en Madrid, "
+                                f"{len(avail_listings)} tipologías disponibles)"
+                            ),
+                        )
+                    )
+                else:
+                    results.append(
+                        CheckResult(
+                            service="Conector Avalon",
+                            status="warn",
+                            detail="Respuesta JSON inesperada (sin lista 'data')",
+                        )
+                    )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Avalon",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Avalon",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 10. Vivenio multipart search API
+        try:
+            resp = client.post(
+                VIVENIO_SEARCH_API_URL,
+                files=build_vivenio_search_form(id_province="28"),
+                headers=_vivenio_headers(settings, accept="application/json, */*"),
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                html_data = payload.get("data") if isinstance(payload, dict) else None
+                if isinstance(html_data, str):
+                    avail_buildings = parse_vivenio_search_html(html_data)
+                    total_buildings = len(
+                        BeautifulSoup(html_data, "html.parser").select(".miniCard")
+                    )
+                    results.append(
+                        CheckResult(
+                            service="Conector Vivenio",
+                            status="ok",
+                            detail=(
+                                f"API accesible ({len(avail_buildings)} disponibles "
+                                f"de {total_buildings} edificios en Madrid)"
+                            ),
+                        )
+                    )
+                else:
+                    results.append(
+                        CheckResult(
+                            service="Conector Vivenio",
+                            status="warn",
+                            detail="Respuesta JSON inesperada (sin HTML 'data')",
+                        )
+                    )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Vivenio",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Vivenio",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 11. Testa Homes WordPress REST radar API
+        try:
+            resp = client.get(
+                TESTA_PROMOS_API_URL,
+                params={"per_page": 100},
+                headers=_testa_headers(settings),
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                if isinstance(payload, list):
+                    madrid_count = sum(
+                        1
+                        for item in payload
+                        if isinstance(item, dict)
+                        and _is_testa_madrid_promo(
+                            item,
+                            _clean_html_text(
+                                item["acf"].get("promo_subtitle")
+                                if isinstance(item.get("acf"), dict)
+                                else ""
+                            ),
+                        )
+                    )
+                    active_listings = parse_testa_response(payload)
+                    results.append(
+                        CheckResult(
+                            service="Conector Testa Homes",
+                            status="ok",
+                            detail=(
+                                f"API JSON accesible ({madrid_count} promociones en Madrid, "
+                                f"{len(active_listings)} disponibles)"
+                            ),
+                        )
+                    )
+                else:
+                    results.append(
+                        CheckResult(
+                            service="Conector Testa Homes",
+                            status="warn",
+                            detail="Respuesta JSON inesperada (se esperaba lista)",
+                        )
+                    )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Testa Homes",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Testa Homes",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 12. Nestar Homes Next.js Algolia proxy radar API
+        try:
+            resp = client.post(
+                NESTAR_FLATS_API_URL,
+                json=build_nestar_search_payload(),
+                headers=_nestar_headers(settings),
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                hits = payload.get("hits") if isinstance(payload, dict) else None
+                if isinstance(hits, list):
+                    active_listings = parse_nestar_response(payload)
+                    results.append(
+                        CheckResult(
+                            service="Conector Nestar Homes",
+                            status="ok",
+                            detail=(
+                                f"API JSON accesible ({len(active_listings)} viviendas activas en Madrid, "
+                                f"{len(hits)} hits)"
+                            ),
+                        )
+                    )
+                else:
+                    results.append(
+                        CheckResult(
+                            service="Conector Nestar Homes",
+                            status="warn",
+                            detail="Respuesta JSON inesperada (sin lista 'hits')",
+                        )
+                    )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Nestar Homes",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Nestar Homes",
                     status="warn",
                     detail=f"No accesible ({_sanitize_error(exc)})",
                 )

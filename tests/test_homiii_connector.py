@@ -152,4 +152,10 @@ def test_get_enabled_connectors_registers_all_public_connectors() -> None:
         "erasmusplay",
         "aluni",
         "comunidad_madrid",
+        "helphousing",
+        "becasa",
+        "avalon",
+        "vivenio",
+        "testa",
+        "nestar",
     }

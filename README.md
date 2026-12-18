@@ -1,10 +1,10 @@
 # MyRentMonitor Madrid
 
-MyRentMonitor es una aplicación gratuita pensada para monitorear el mercado de alquiler en Madrid capital y alrededores, cubriendo habitaciones, estudios y pisos de 1 o 2 dormitorios. El proyecto recolecta publicaciones directamente desde las APIs JSON de seis portales públicos, detecta anuncios duplicados entre plataformas comparando sus precios, calcula la conectividad real en transporte público, evalúa cada oportunidad con Google Gemini y envía alertas por Telegram. Todo se consulta desde una UI minimalista construida con Streamlit y Plotly.
+MyRentMonitor es una aplicación gratuita pensada para monitorear el mercado de alquiler en Madrid capital y alrededores, cubriendo habitaciones, estudios y pisos de 1 o 2 dormitorios. El proyecto recolecta publicaciones directamente desde las APIs JSON de doce portales públicos, detecta anuncios duplicados entre plataformas comparando sus precios, calcula la conectividad real en transporte público, evalúa cada oportunidad con Google Gemini y envía alertas por Telegram. Todo se consulta desde una UI minimalista construida con Streamlit y Plotly.
 
 ## Qué hace el proyecto
 
-- *Ingesta directa desde seis portales* > Se conecta sin scraping frágil a Homiii, Badi (API JSON con token de invitado), MadridEasy, Erasmus Play, Aluni y Comunidad de Madrid (Vivienda Virtual vía Drupal AJAX JSON + REST JSON). Adicional a esto, incluye un conector mock para pruebas locales sin conexión.
+- *Ingesta directa desde doce portales* > Se conecta sin scraping frágil a Homiii, Badi (API JSON con token de invitado), MadridEasy, Erasmus Play, Aluni, Comunidad de Madrid (Vivienda Virtual vía Drupal AJAX JSON + REST JSON), helpHousing, Be Casa Apartments, Avalon, Vivenio, Testa Homes y Nestar Homes (estos dos últimos como radares activos para cuando abren stock en alquiler). Adicional a esto, incluye un conector mock para pruebas locales sin conexión.
 - *Deduplicación y contraste de precios* > Cuando una misma habitación o piso aparece en varias plataformas, el motor de `dedup.py` cruza dirección normalizada, proximidad geográfica, superficie, atributos y texto para agruparlo en un solo anuncio. Cada publicación conserva el enlace y precio individual de cada portal en `listing_source_offers`, dejando visible la opción más barata y el ahorro mensual estimado.
 - *Conectividad en transporte público* > Geocodifica con OpenStreetMap Nominatim y consulta Overpass API para medir la distancia al Metro (con líneas), Cercanías Renfe y paradas de bus en un radio de 300 m. Utiliza caché geográfica de 30 días en base de datos para no saturar el servicio y un failsafe por análisis de texto.
 - *Evaluación de oportunidades con IA* > Utiliza `gemini-2.5-flash` en capa gratuita con salida JSON estructurada para puntuar cada vivienda de 0 a 100, detectar alquileres temporales, gastos incluidos o comisiones de agencia y comparar el precio frente a la media de la zona. Si no se configura `GEMINI_API_KEY`, entra automáticamente un evaluador heurístico local.
@@ -42,7 +42,7 @@ Con esto la interfaz queda disponible en `http://localhost:8501`. Es importante 
 - *`myrentmonitor dedup`* > Analiza los anuncios ya guardados en base de datos, completa ofertas faltantes y fusiona duplicados entre plataformas conservando marcadores y precios por portal.
 - *`myrentmonitor dashboard`* > Lanza la aplicación de Streamlit en el puerto 8501 (acepta `--port` y `--local-bypass`).
 - *`myrentmonitor stats`* > Muestra el resumen de registros por tabla y el ranking de zonas por precio medio por metro cuadrado.
-- *`myrentmonitor doctor`* > Verifica en vivo la conexión a base de datos, Supabase Auth, Gemini, Telegram, Overpass y los seis conectores públicos.
+- *`myrentmonitor doctor`* > Verifica en vivo la conexión a base de datos, Supabase Auth, Gemini, Telegram, Overpass y los doce conectores públicos.
 
 ## Despliegue gratuito en la nube
 
@@ -91,7 +91,7 @@ MyRentMonitor/
 │   ├── pipeline.py                   # Orquestador de ingesta, transporte, IA y alertas
 │   ├── cli.py                        # Interfaz de consola con Typer y Rich
 │   ├── doctor.py                     # Diagnostico en vivo de servicios y conectores
-│   ├── connectors/                   # Homiii, Badi, MadridEasy, Erasmus Play, Aluni, Comunidad de Madrid y Mock
+│   ├── connectors/                   # Homiii, Badi, MadridEasy, Erasmus Play, Aluni, Comunidad de Madrid, helpHousing, Be Casa, Avalon, Vivenio, Testa Homes, Nestar Homes y Mock
 │   ├── transit/                      # Geocodificacion Nominatim, Overpass y puntaje
 │   ├── analysis/                     # Tendencias diarias por zona y evaluador Gemini/heuristico
 │   ├── notifications/                # Despacho deduplicado de alertas por Telegram

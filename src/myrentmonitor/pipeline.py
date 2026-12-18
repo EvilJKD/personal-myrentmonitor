@@ -66,6 +66,12 @@ SNAPSHOT_CONNECTORS = {
     "erasmusplay",
     "aluni",
     "comunidad_madrid",
+    "helphousing",
+    "becasa",
+    "avalon",
+    "vivenio",
+    "testa",
+    "nestar",
 }
 
 

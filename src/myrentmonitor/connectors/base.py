@@ -460,12 +460,18 @@ def get_enabled_connectors(
 ) -> list[BaseConnector]:
     """Return all configured connectors (plus MockMadridConnector if requested)."""
     from myrentmonitor.connectors.aluni import AluniConnector
+    from myrentmonitor.connectors.avalon import AvalonConnector
     from myrentmonitor.connectors.badi import BadiConnector
+    from myrentmonitor.connectors.becasa import BeCasaConnector
     from myrentmonitor.connectors.comunidad_madrid import ComunidadMadridConnector
     from myrentmonitor.connectors.erasmusplay import ErasmusPlayConnector
+    from myrentmonitor.connectors.helphousing import HelpHousingConnector
     from myrentmonitor.connectors.homiii import HomiiiConnector
     from myrentmonitor.connectors.madrideasy import MadridEasyConnector
     from myrentmonitor.connectors.mock_connector import MockMadridConnector
+    from myrentmonitor.connectors.nestar import NestarHomesConnector
+    from myrentmonitor.connectors.testa import TestaHomesConnector
+    from myrentmonitor.connectors.vivenio import VivenioConnector
 
     candidates: list[BaseConnector] = [
         HomiiiConnector(),
@@ -474,6 +480,12 @@ def get_enabled_connectors(
         ErasmusPlayConnector(),
         AluniConnector(),
         ComunidadMadridConnector(),
+        HelpHousingConnector(),
+        BeCasaConnector(),
+        AvalonConnector(),
+        VivenioConnector(),
+        TestaHomesConnector(),
+        NestarHomesConnector(),
     ]
     enabled = [conn for conn in candidates if conn.is_configured(settings)]
     if include_mock:
