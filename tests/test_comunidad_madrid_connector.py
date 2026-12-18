@@ -1,6 +1,8 @@
-"""Offline unit tests for the Comunidad de Madrid Vivienda Virtual connector."""
+"""Offline unit tests for the pure JSON Comunidad de Madrid connector."""
 
 from __future__ import annotations
+
+from typing import Any
 
 import httpx
 import respx
@@ -11,119 +13,94 @@ from myrentmonitor.connectors.comunidad_madrid import (
     COMUNIDAD_MADRID_SEARCH_URL,
     ComunidadMadridConnector,
     enrich_comunidad_madrid_listing_from_node_json,
-    parse_comunidad_madrid_search_html,
+    parse_comunidad_madrid_ajax_response,
 )
 
 
-def _sample_search_html(
-    cards_html: str,
-    *,
-    total_count: int = 340,
-    has_next: bool = True,
-) -> str:
-    next_html = (
-        '<li class="pager__item pager__item--next"><a href="?page=1" rel="next">Siguiente ›</a></li>'
-        if has_next
-        else ""
-    )
-    return f"""
-    <html>
-      <body>
-        <div class="view-rent-home">
-          <div class="view-header">
-            <h2>Resultados de la búsqueda</h2>
-            <div class="summary-result d-sm-none d-md-block">
-              <p>Mostrando 1 - 30 de {total_count}</p>
-            </div>
-          </div>
-          <div class="view-content">
-            {cards_html}
-          </div>
-          <nav class="pager-nav text-center">
-            <ul class="pagination js-pager__items">
-              <li class="pager__item is-active active"><a href="?page=0" aria-current="page">1</a></li>
-              {next_html}
-            </ul>
-          </nav>
-        </div>
-      </body>
-    </html>
-    """
-
-
-def _room_card_html(
-    *,
-    nid: int = 40908,
-    place_type: str = "Habitación individual (en piso compartido)",
-    address: str = "C. del Lago Iseo, Vicálvaro, 28032 Madrid, España",
-    price: str = "489 €",
-    zone: str = "Madrid (Vicálvaro)",
-    sqm: str = "11 ㎡",
-    elevator_html: str = '<span class="no-elevator"> sin ascensor</span>',
-    description: str = "Habitación amueblada con cama individual y escritorio.",
-    img_src: str = "/info/docs/styles/buscador_viviendas/public/2026-11/HABITACION%201.jpg",
-) -> str:
-    return f"""
-    <div class="col-sm-12 col-md-12 col-lg-12 views-row">
-      <div class="views-field views-field-nothing">
-        <span class="field-content">
-          <a href="/info/node/{nid}">
-            <div class="col-md-4 col-sm-12">
-              <img loading="lazy" src="{img_src}" width="360" height="246" alt="Habitación" class="img-responsive">
-            </div>
-            <div class="col-md-8 col-sm-12">
-              <p class="place-to-stay">
-                <span class="place-to-stay-type">{place_type}</span>
-                <span class="middle-point"> · </span>
-              </p>
-              <h3 class="place-to-stay-address">{address}</h3>
-              <p class="price"><span class="money">{price}</span><span class="month"> /mes</span></p>
-              <b>{zone} </b>
-              <p class="description"><span class="square-meters">{sqm}</span>{elevator_html}</p>
-              <div class="description">{description}</div>
-            </div>
-          </a>
-        </span>
-      </div>
-    </div>
-    """
-
-
-def test_parse_search_html_rooms_and_pisos() -> None:
-    room_card = _room_card_html()
-    piso_card = _room_card_html(
-        nid=47004,
-        place_type="Pisos",
-        address="C. de la Artillería, 6, 28903 Getafe, Madrid, España",
-        price="1590 €",
-        zone="Getafe",
-        sqm="70 ㎡",
-        elevator_html='<span class="has-elevator"> con ascensor</span>',
-        description="",
-        img_src="/info/docs/styles/buscador_viviendas/public/2026-12/1000148260.jpg",
-    )
-    html = _sample_search_html(room_card + piso_card, total_count=340, has_next=True)
-
-    listings, has_next, total_count = parse_comunidad_madrid_search_html(html)
-
-    assert has_next is True
-    assert total_count == 340
-    assert len(listings) == 2
-
-    room, piso = listings
-    assert room.external_id == "40908"
-    assert room.source == "comunidad_madrid"
-    assert room.property_type == "room"
-    assert room.is_shared is True
-    assert room.price == 489.0
-    assert room.size_sqm == 11.0
-    assert room.has_elevator is False
-    assert room.is_furnished is True
-    assert room.zone == "Vicalvaro"
-    assert room.municipality == "Madrid"
-    assert room.image_urls == [
-        "https://www.comunidad.madrid/info/docs/styles/buscador_viviendas/public/2026-11/HABITACION%201.jpg"
+def _ajax_payload(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build a realistic `?_wrapper_format=drupal_ajax` command array."""
+    return [
+        {
+            "command": "settings",
+            "settings": {
+                "facets": {
+                    "map": {
+                        "id": "facets-map",
+                        "results": [e["coords"] for e in entries],
+                        "items": {
+                            "parent_id": [e["nid"] for e in entries],
+                            "price": [e["price"] for e in entries],
+                            "characteristic": [e.get("characteristic", "") for e in entries],
+                            "address": [e["address"] for e in entries],
+                            "path": [e.get("path", "") for e in entries],
+                            "type": [e["type"] for e in entries],
+                        },
+                    }
+                }
+            },
+        },
+        {"command": "insert", "data": "<div>ignored</div>"},
     ]
+
+
+def test_parse_ajax_response_rooms_pisos_and_duplicate_nids() -> None:
+    payload = _ajax_payload(
+        [
+            {
+                "nid": "40908",
+                "price": "489",
+                "type": "Habitación individual (en piso compartido)",
+                "address": "C. del Lago Iseo, Vicálvaro, 28032 Madrid, España",
+                "characteristic": "Habitación amueblada de 11 ㎡ sin ascensor con escritorio.",
+                "path": "https://www.comunidad.madrid/info/docs/2026-11/HABITACION%201.jpg",
+                "coords": [40.40194, -3.603195],
+            },
+            {
+                "nid": "40908",
+                "price": "530",
+                "type": "Habitación individual (en piso compartido)",
+                "address": "C. del Lago Iseo, Vicálvaro, 28032 Madrid, España",
+                "characteristic": "Habitación exterior de 14 ㎡.",
+                "path": "",
+                "coords": [40.40194, -3.603195],
+            },
+            {
+                "nid": "47004",
+                "price": "1590",
+                "type": "Pisos",
+                "address": "C. de la Artillería, 6, 28903 Getafe, Madrid, España",
+                "characteristic": "Piso de 70 m² con ascensor y terraza.",
+                "path": "https://www.comunidad.madrid/info/docs/2026-12/1000148260.jpg",
+                "coords": [40.319133, -3.725429],
+            },
+        ]
+    )
+
+    listings = parse_comunidad_madrid_ajax_response(payload)
+
+    assert len(listings) == 3
+    room1, room2, piso = listings
+
+    assert room1.external_id == "40908"
+    assert room1.source == "comunidad_madrid"
+    assert room1.property_type == "room"
+    assert room1.is_shared is True
+    assert room1.price == 489.0
+    assert room1.size_sqm == 11.0
+    assert room1.has_elevator is False
+    assert room1.is_furnished is True
+    assert room1.latitude == 40.40194
+    assert room1.longitude == -3.603195
+    assert room1.zone == "Vicalvaro"
+    assert room1.municipality == "Madrid"
+    assert room1.image_urls == [
+        "https://www.comunidad.madrid/info/docs/2026-11/HABITACION%201.jpg"
+    ]
+
+    assert room2.external_id == "40908_2"
+    assert room2.price == 530.0
+    assert room2.size_sqm == 14.0
+    assert room2.image_urls == []
 
     assert piso.external_id == "47004"
     assert piso.property_type == "other"
@@ -131,107 +108,102 @@ def test_parse_search_html_rooms_and_pisos() -> None:
     assert piso.price == 1590.0
     assert piso.size_sqm == 70.0
     assert piso.has_elevator is True
+    assert piso.has_terrace is True
     assert piso.zone == "Getafe"
     assert piso.municipality == "Getafe"
 
 
-def test_parse_search_html_disambiguates_duplicate_nid() -> None:
-    card_1 = _room_card_html(nid=50001, price="450 €", sqm="10 ㎡")
-    card_2 = _room_card_html(nid=50001, price="520 €", sqm="14 ㎡")
-    html = _sample_search_html(card_1 + card_2, total_count=2, has_next=False)
+def test_parse_ajax_response_handles_malformed_inputs() -> None:
+    assert parse_comunidad_madrid_ajax_response(None) == []
+    assert parse_comunidad_madrid_ajax_response({}) == []
+    assert parse_comunidad_madrid_ajax_response([{"command": "insert"}]) == []
 
-    counts: dict[str, int] = {}
-    listings, has_next, total_count = parse_comunidad_madrid_search_html(
-        html, nid_counts=counts
+
+def test_enrich_listing_from_node_json_preserves_images_and_resolves_rooms() -> None:
+    listings = parse_comunidad_madrid_ajax_response(
+        _ajax_payload(
+            [
+                {
+                    "nid": "40908",
+                    "price": "489",
+                    "type": "Habitación individual (en piso compartido)",
+                    "address": "C. del Lago Iseo, Vicálvaro, 28032 Madrid, España",
+                    "characteristic": "Habitación de 11 ㎡ con baño privado y terraza.",
+                    "path": "https://www.comunidad.madrid/info/docs/2026-11/HABITACION%201.jpg",
+                    "coords": [40.40194, -3.603195],
+                },
+                {
+                    "nid": "47004",
+                    "price": "1050",
+                    "type": "Pisos",
+                    "address": "C. de la Artillería, 6, 28903 Getafe, Madrid, España",
+                    "characteristic": "",
+                    "path": "https://www.comunidad.madrid/info/docs/2026-12/1000148260.jpg",
+                    "coords": [40.319133, -3.725429],
+                },
+            ]
+        )
     )
+    room_raw, piso_raw = listings
 
-    assert has_next is False
-    assert total_count == 2
-    assert [item.external_id for item in listings] == ["50001", "50001_2"]
-    assert [item.price for item in listings] == [450.0, 520.0]
-
-
-def test_enrich_listing_from_node_json_room_and_piso() -> None:
-    html = _sample_search_html(
-        _room_card_html(nid=40908, price="489 €", sqm="11 ㎡")
-        + _room_card_html(
-            nid=47004,
-            place_type="Pisos",
-            address="C. de la Artillería, 6, 28903 Getafe, Madrid, España",
-            price="1050 €",
-            zone="Getafe",
-            sqm="55 ㎡",
-        ),
-        total_count=2,
-        has_next=False,
+    room = enrich_comunidad_madrid_listing_from_node_json(
+        room_raw,
+        {
+            "path": [
+                {"alias": "/universidades/alojamiento-estudiantes-universitarios/vivienda/40908"}
+            ],
+            "field_location": [{"lat": 40.40194, "lon": -3.603195}],
+            "field_rooms_numbre": [{"value": 3}],
+            "field_house_square_meter": [{"value": 70}],
+            "field_elevator": [{"value": False}],
+            "field_air_conditioner": [{"value": True}],
+            "field_bills": [{"value": "agua"}, {"value": "wifi"}],
+            "field_subway": [{"value": "San Cipriano"}],
+            "field_train": [{"value": "Puerta de Arganda"}],
+            "field_notes": [{"value": "Piso tranquilo y luminoso."}],
+            "field_images": [{"target_id": 123, "url": "/info/file/123"}],
+        },
     )
-    room_raw, piso_raw = parse_comunidad_madrid_search_html(html)[0]
-
-    room_json = {
-        "nid": [{"value": 40908}],
-        "path": [{"alias": "/universidades/alojamiento-estudiantes-universitarios/vivienda/40908"}],
-        "field_location": [{"lat": 40.40194, "lon": -3.603195}],
-        "field_rooms_numbre": [{"value": 3}],
-        "field_house_square_meter": [{"value": 70}],
-        "field_elevator": [{"value": False}],
-        "field_air_conditioner": [{"value": True}],
-        "field_bills": [{"value": "agua"}, {"value": "wifi"}],
-        "field_subway": [{"value": "San Cipriano"}],
-        "field_train": [{"value": "Puerta de Arganda"}],
-        "field_bus": [],
-        "field_notes": [{"value": "Piso luminoso con baño privado y terraza."}],
-        "field_images": [{"target_id": 123, "url": "/info/file/123"}],
-    }
-    piso_json = {
-        "nid": [{"value": 47004}],
-        "path": [{"alias": "/info/universidades/alojamiento-estudiantes-universitarios/vivienda/47004"}],
-        "field_location": [{"lat": 40.319133, "lon": -3.725429}],
-        "field_rooms_numbre": [{"value": 2}],
-        "field_house_square_meter": [{"value": 70}],
-        "field_elevator": [{"value": True}],
-        "field_bills": [{"value": "comunidad"}],
-        "field_subway": [{"value": "Juan de la Cierva"}],
-        "field_train": [{"value": "Cercanías Las Margaritas-Universidad"}],
-        "field_bus": [{"value": "441"}],
-        "field_notes": [{"value": "Piso recién amueblado con balcón."}],
-        "field_images": [{"target_id": 34789, "url": "/info/file/34789"}],
-    }
-
-    room = enrich_comunidad_madrid_listing_from_node_json(room_raw, room_json)
     assert (
         room.url
         == "https://www.comunidad.madrid/info/universidades/alojamiento-estudiantes-universitarios/vivienda/40908"
     )
-    assert room.latitude == 40.40194
-    assert room.longitude == -3.603195
     assert room.property_type == "room"
     assert room.rooms == 1
-    assert room.size_sqm == 11.0  # room sqm preserved instead of house 70 sqm
+    assert room.size_sqm == 11.0
     assert room.max_roommates == 3
     assert room.has_private_bathroom is True
     assert room.has_terrace is True
+    assert "Habitación de 11" in room.description
+    assert "Piso tranquilo y luminoso." in room.description
     assert "Gastos incluidos: agua, wifi." in room.description
     assert "Metro cercano: San Cipriano" in room.description
-    assert "Cercanías: Puerta de Arganda" in room.description
-    assert "aire acondicionado" in room.description
-    assert all("/info/file/" not in u for u in room.image_urls)
-    assert len(room.image_urls) == 1
+    assert room.image_urls == [
+        "https://www.comunidad.madrid/info/docs/2026-11/HABITACION%201.jpg"
+    ]
 
-    piso = enrich_comunidad_madrid_listing_from_node_json(piso_raw, piso_json)
-    assert (
-        piso.url
-        == "https://www.comunidad.madrid/info/universidades/alojamiento-estudiantes-universitarios/vivienda/47004"
+    piso = enrich_comunidad_madrid_listing_from_node_json(
+        piso_raw,
+        {
+            "path": [
+                {"alias": "/info/universidades/alojamiento-estudiantes-universitarios/vivienda/47004"}
+            ],
+            "field_rooms_numbre": [{"value": 2}],
+            "field_house_square_meter": [{"value": 68}],
+            "field_elevator": [{"value": True}],
+            "field_notes": [{"value": "Piso amueblado con balcón."}],
+        },
     )
     assert piso.property_type == "2br"
     assert piso.rooms == 2
-    assert piso.size_sqm == 55.0
+    assert piso.size_sqm == 68.0
     assert piso.has_elevator is True
     assert piso.has_terrace is True
     assert piso.is_furnished is True
 
 
-def test_connector_fetch_filters_caches_node_json_and_handles_errors() -> None:
-    connector = ComunidadMadridConnector(max_pages=3, max_detail_fetches=10)
+def test_connector_fetch_single_ajax_call_caches_node_json_and_filters() -> None:
+    connector = ComunidadMadridConnector(max_detail_fetches=10)
     settings = Settings(_env_file=None)
     assert connector.is_configured(settings) is True
     assert any(
@@ -239,41 +211,45 @@ def test_connector_fetch_filters_caches_node_json_and_handles_errors() -> None:
         for c in get_enabled_connectors(settings)
     )
 
-    page_0_html = _sample_search_html(
-        _room_card_html(
-            nid=40908,
-            address="Calle de Alcalá 10, Centro, Madrid",
-            price="550 €",
-            zone="Madrid (Centro)",
-            sqm="12 ㎡",
-            elevator_html="<span> con ascensor</span>",
-        )
-        + _room_card_html(
-            nid=40908,
-            address="Calle de Alcalá 10, Centro, Madrid",
-            price="590 €",
-            zone="Madrid (Centro)",
-            sqm="14 ㎡",
-            elevator_html="<span> con ascensor</span>",
-        )
-        + _room_card_html(
-            nid=47004,
-            place_type="Pisos",
-            address="C. de la Artillería, 6, 28903 Getafe",
-            price="950 €",
-            zone="Getafe",
-            sqm="55 ㎡",
-            elevator_html="<span> con ascensor</span>",
-        )
-        + _room_card_html(
-            nid=99999,
-            address="Calle de Toledo 5, Centro, Madrid",
-            price="980 €",
-            zone="Madrid (Centro)",
-            sqm="12 ㎡",
-        ),
-        total_count=4,
-        has_next=False,
+    ajax_data = _ajax_payload(
+        [
+            {
+                "nid": "40908",
+                "price": "550",
+                "type": "Habitación individual (en piso compartido)",
+                "address": "Calle de Alcalá 10, Centro, Madrid",
+                "characteristic": "Habitación de 12 ㎡ con ascensor, baño privado y terraza.",
+                "path": "https://www.comunidad.madrid/info/docs/a.jpg",
+                "coords": [40.42, -3.70],
+            },
+            {
+                "nid": "40908",
+                "price": "590",
+                "type": "Habitación individual (en piso compartido)",
+                "address": "Calle de Alcalá 10, Centro, Madrid",
+                "characteristic": "Habitación de 14 ㎡ con ascensor, baño privado y terraza.",
+                "path": "https://www.comunidad.madrid/info/docs/b.jpg",
+                "coords": [40.42, -3.70],
+            },
+            {
+                "nid": "47004",
+                "price": "950",
+                "type": "Pisos",
+                "address": "C. de la Artillería, 6, 28903 Getafe",
+                "characteristic": "Piso de 55 ㎡ con ascensor.",
+                "path": "https://www.comunidad.madrid/info/docs/c.jpg",
+                "coords": [40.31, -3.72],
+            },
+            {
+                "nid": "99999",
+                "price": "980",
+                "type": "Habitación individual (en piso compartido)",
+                "address": "Calle de Toledo 5, Centro, Madrid",
+                "characteristic": "Habitación de 12 ㎡.",
+                "path": "",
+                "coords": [40.41, -3.71],
+            },
+        ]
     )
 
     profile_rooms = SearchProfile(
@@ -305,28 +281,34 @@ def test_connector_fetch_filters_caches_node_json_and_handles_errors() -> None:
     )
 
     with respx.mock(assert_all_called=True) as mock:
-        search_route = mock.get(COMUNIDAD_MADRID_SEARCH_URL).mock(
-            return_value=httpx.Response(200, text=page_0_html)
-        )
-        node_40908_route = mock.get("https://www.comunidad.madrid/info/node/40908").mock(
+        search_route = mock.get(
+            COMUNIDAD_MADRID_SEARCH_URL,
+            params={"_wrapper_format": "drupal_ajax"},
+        ).mock(return_value=httpx.Response(200, json=ajax_data))
+
+        node_40908_route = mock.get(
+            "https://www.comunidad.madrid/info/node/40908",
+            params={"_format": "json"},
+        ).mock(
             return_value=httpx.Response(
                 200,
                 json={
-                    "field_location": [{"lat": 40.42, "lon": -3.70}],
                     "field_rooms_numbre": [{"value": 3}],
                     "field_elevator": [{"value": True}],
-                    "field_notes": [{"value": "Habitación amueblada con baño privado y terraza."}],
+                    "field_notes": [{"value": "Habitación amueblada."}],
                 },
             )
         )
-        node_47004_route = mock.get("https://www.comunidad.madrid/info/node/47004").mock(
+        node_47004_route = mock.get(
+            "https://www.comunidad.madrid/info/node/47004",
+            params={"_format": "json"},
+        ).mock(
             return_value=httpx.Response(
                 200,
                 json={
-                    "field_location": [{"lat": 40.31, "lon": -3.72}],
                     "field_rooms_numbre": [{"value": 2}],
                     "field_elevator": [{"value": True}],
-                    "field_notes": [{"value": "Piso de 2 dormitorios en Getafe."}],
+                    "field_notes": [{"value": "Piso de 2 dormitorios."}],
                 },
             )
         )
@@ -334,15 +316,13 @@ def test_connector_fetch_filters_caches_node_json_and_handles_errors() -> None:
         results = connector.fetch([profile_rooms, profile_getafe], settings)
 
     assert search_route.call_count == 1
-    # Two room cards share nid 40908, so node JSON should only be requested once.
     assert node_40908_route.call_count == 1
     assert node_47004_route.call_count == 1
-    # nid 99999 (980 EUR room) is pre-filtered out and never fetched as JSON.
     assert len(results) == 3
     assert {r.external_id for r in results} == {"40908", "40908_2", "47004"}
 
 
-def test_connector_handles_search_http_error_and_disabled_profiles() -> None:
+def test_connector_handles_http_error_and_disabled_profiles() -> None:
     connector = ComunidadMadridConnector()
     settings = Settings(_env_file=None)
 
@@ -350,7 +330,8 @@ def test_connector_handles_search_http_error_and_disabled_profiles() -> None:
     assert connector.fetch([disabled], settings) == []
 
     with respx.mock(assert_all_called=True) as mock:
-        mock.get(COMUNIDAD_MADRID_SEARCH_URL).mock(
-            return_value=httpx.Response(503, text="Service Unavailable")
-        )
+        mock.get(
+            COMUNIDAD_MADRID_SEARCH_URL,
+            params={"_wrapper_format": "drupal_ajax"},
+        ).mock(return_value=httpx.Response(503, text="Service Unavailable"))
         assert connector.fetch([], settings) == []

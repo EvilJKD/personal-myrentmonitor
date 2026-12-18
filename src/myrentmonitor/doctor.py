@@ -24,8 +24,9 @@ from myrentmonitor.connectors.badi import (
     parse_badi_search_response,
 )
 from myrentmonitor.connectors.comunidad_madrid import (
+    COMUNIDAD_MADRID_AJAX_PARAMS,
     COMUNIDAD_MADRID_SEARCH_URL,
-    parse_comunidad_madrid_search_html,
+    parse_comunidad_madrid_ajax_response,
 )
 from myrentmonitor.connectors.erasmusplay import ERASMUSPLAY_COUNT_API_URL
 from myrentmonitor.connectors.homiii import HOMIII_API_URL
@@ -461,20 +462,23 @@ def check_public_connectors(settings: Settings) -> list[CheckResult]:
                 )
             )
 
-        # 6. Comunidad de Madrid (Vivienda Virtual)
+        # 6. Comunidad de Madrid (Vivienda Virtual Drupal AJAX JSON)
         try:
-            resp = client.get(COMUNIDAD_MADRID_SEARCH_URL)
+            resp = client.get(
+                COMUNIDAD_MADRID_SEARCH_URL,
+                params=COMUNIDAD_MADRID_AJAX_PARAMS,
+                headers={
+                    **_polite_headers(settings, "application/json, text/plain, */*"),
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            )
             if resp.status_code == 200:
-                cards, _, total_count = parse_comunidad_madrid_search_html(resp.text)
-                if total_count is not None:
-                    detail = f"Portal accesible ({total_count} anuncios activos)"
-                else:
-                    detail = f"Portal accesible ({len(cards)} anuncios en 1ª página)"
+                items = parse_comunidad_madrid_ajax_response(resp.json())
                 results.append(
                     CheckResult(
                         service="Conector Comunidad de Madrid",
                         status="ok",
-                        detail=detail,
+                        detail=f"API JSON accesible ({len(items)} anuncios activos)",
                     )
                 )
             else:

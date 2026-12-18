@@ -1,4 +1,4 @@
-"""Direct HTML + Drupal node JSON connector for Comunidad de Madrid Vivienda Virtual."""
+"""Pure JSON API connector (Drupal AJAX catalog + node REST JSON) for Comunidad de Madrid."""
 
 from __future__ import annotations
 
@@ -9,15 +9,13 @@ from typing import Any
 from urllib.parse import urljoin
 
 import httpx
-from bs4 import BeautifulSoup
 
 from myrentmonitor.config import SearchProfile, Settings
 from myrentmonitor.connectors.base import (
     BaseConnector,
-    extract_image_urls_from_html_element,
-    extract_price,
     extract_rental_attributes,
     infer_zone_and_municipality,
+    normalize_image_urls,
     strip_accents,
 )
 from myrentmonitor.models import PropertyTypeLiteral, RawListing
@@ -28,15 +26,16 @@ COMUNIDAD_MADRID_BASE_URL = "https://www.comunidad.madrid"
 COMUNIDAD_MADRID_SEARCH_URL = (
     "https://www.comunidad.madrid/info/universidades/alojamiento-estudiantes-universitarios"
 )
+COMUNIDAD_MADRID_AJAX_PARAMS: dict[str, str] = {"_wrapper_format": "drupal_ajax"}
 COMUNIDAD_MADRID_NODE_URL_TEMPLATE = "https://www.comunidad.madrid/info/node/{nid}"
 
 _DEFAULT_TIMEOUT = 25.0
-_DEFAULT_MAX_PAGES = 15
 _DEFAULT_MAX_DETAIL_FETCHES = 80
 
-_NID_RE = re.compile(r"/(?:info/node|vivienda)/(\d+)\b")
-_TOTAL_COUNT_RE = re.compile(r"\bde\s+(\d+)\b", re.IGNORECASE)
-_SQM_CM_RE = re.compile(r"(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:\u33a1|m(?:²|2\b))", re.IGNORECASE)
+_SQM_CM_RE = re.compile(
+    r"(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:\u33a1|m(?:²|2\b))",
+    re.IGNORECASE,
+)
 
 _BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -44,16 +43,19 @@ _BROWSER_USER_AGENT = (
 )
 
 
-def _cm_headers(settings: Settings, accept: str) -> dict[str, str]:
+def _cm_json_headers(settings: Settings, *, ajax: bool = False) -> dict[str, str]:
     ua = settings.user_agent
     if "mozilla" not in ua.lower():
         ua = _BROWSER_USER_AGENT
-    return {
+    headers = {
         "User-Agent": ua,
-        "Accept": accept,
+        "Accept": "application/json, text/plain, */*",
         "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
         "Referer": COMUNIDAD_MADRID_SEARCH_URL,
     }
+    if ajax:
+        headers["X-Requested-With"] = "XMLHttpRequest"
+    return headers
 
 
 def _as_finite_float(value: Any) -> float | None:
@@ -88,6 +90,12 @@ def _as_int(value: Any) -> int | None:
     return None
 
 
+def _arr_get(seq: Any, idx: int) -> Any:
+    if isinstance(seq, list) and 0 <= idx < len(seq):
+        return seq[idx]
+    return None
+
+
 def _extract_sqm_cm(text: str) -> float | None:
     """Extract surface area supporting Unicode `㎡` (`\\u33a1`), `m²`, and `m2`."""
     if not text:
@@ -100,13 +108,6 @@ def _extract_sqm_cm(text: str) -> float | None:
     except ValueError:
         return None
     return value if value > 0 else None
-
-
-def _extract_nid_from_href(href: str) -> str | None:
-    if not href:
-        return None
-    match = _NID_RE.search(href)
-    return match.group(1) if match else None
 
 
 def _base_nid(external_id: str) -> str:
@@ -163,80 +164,103 @@ def _drupal_all_values(payload: dict[str, Any], field: str) -> list[str]:
     return values
 
 
-def _clean_text(el: Any) -> str:
-    if el is None:
-        return ""
-    return re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+def _detect_elevator_from_text(norm_text: str) -> bool | None:
+    if re.search(r"\bsin\s+ascensor\b", norm_text):
+        return False
+    if re.search(r"\b(?:con\s+)?ascensor\b", norm_text):
+        return True
+    return None
 
 
-def parse_comunidad_madrid_search_html(
-    html: str,
-    nid_counts: dict[str, int] | None = None,
-) -> tuple[list[RawListing], bool, int | None]:
-    """Parse one Vivienda Virtual HTML search page into `(listings, has_next, total_count)`."""
-    if not html:
-        return [], False, None
+def _detect_furnished_from_text(norm_text: str) -> bool | None:
+    if re.search(r"\b(?:amueblad[oa]|mobiliario|equipad[oa])\b", norm_text):
+        return True
+    return None
 
-    soup = BeautifulSoup(html, "html.parser")
 
-    total_count: int | None = None
-    summary_el = soup.select_one(".view-header .summary-result")
-    if summary_el is not None:
-        total_match = _TOTAL_COUNT_RE.search(_clean_text(summary_el))
-        if total_match:
-            total_count = int(total_match.group(1))
+def parse_comunidad_madrid_ajax_response(payload: Any) -> list[RawListing]:
+    """Parse `?_wrapper_format=drupal_ajax` response into normalized `RawListing` objects."""
+    if not isinstance(payload, list):
+        return []
 
-    has_next = soup.select_one("li.pager__item--next a[href], a[rel='next']") is not None
+    fmap: dict[str, Any] | None = None
+    for cmd in payload:
+        if not isinstance(cmd, dict) or cmd.get("command") != "settings":
+            continue
+        settings_obj = cmd.get("settings")
+        if not isinstance(settings_obj, dict):
+            continue
+        facets_obj = settings_obj.get("facets")
+        if not isinstance(facets_obj, dict):
+            continue
+        candidate = facets_obj.get("map")
+        if isinstance(candidate, dict):
+            fmap = candidate
+            break
 
-    cards = soup.select(".view-rent-home .views-row")
-    if not cards:
-        cards = soup.select(".views-row")
+    if not fmap:
+        return []
 
-    counts = nid_counts if nid_counts is not None else {}
+    results = fmap.get("results")
+    items = fmap.get("items")
+    if not isinstance(items, dict):
+        return []
+
+    parent_ids = items.get("parent_id")
+    prices = items.get("price")
+    if not isinstance(parent_ids, list) or not isinstance(prices, list):
+        return []
+
+    characteristics = items.get("characteristic")
+    addresses = items.get("address")
+    paths = items.get("path")
+    types = items.get("type")
+
+    counts: dict[str, int] = {}
     listings: list[RawListing] = []
+    total = min(len(parent_ids), len(prices))
 
-    for card in cards:
-        link_el = card.select_one("a[href]")
-        href = str(link_el.get("href") or "").strip() if link_el else ""
-        nid = _extract_nid_from_href(href)
-        if not nid:
+    for idx in range(total):
+        raw_nid = _arr_get(parent_ids, idx)
+        nid = str(raw_nid).strip() if raw_nid is not None else ""
+        if not nid or not nid.isdigit():
             continue
 
-        price_el = card.select_one("p.price span.money") or card.select_one("p.price")
-        price = extract_price(_clean_text(price_el))
+        price = _as_finite_float(_arr_get(prices, idx))
         if price is None or price <= 0:
             continue
 
-        place_type = _clean_text(card.select_one("span.place-to-stay-type"))
-        address = _clean_text(card.select_one("h3.place-to-stay-address"))
-        zone_label = _clean_text(card.select_one("b"))
+        latitude: float | None = None
+        longitude: float | None = None
+        coord = _arr_get(results, idx)
+        if isinstance(coord, (list, tuple)) and len(coord) >= 2:
+            lat = _as_finite_float(coord[0])
+            lon = _as_finite_float(coord[1])
+            if lat is not None and -90.0 <= lat <= 90.0:
+                latitude = lat
+            if lon is not None and -180.0 <= lon <= 180.0:
+                longitude = lon
 
-        location_hint = " ".join(part for part in (zone_label, address) if part)
+        place_type = str(_arr_get(types, idx) or "").strip()
+        address = re.sub(r"\s+", " ", str(_arr_get(addresses, idx) or "")).strip()
+        characteristic = re.sub(
+            r"\s+", " ", str(_arr_get(characteristics, idx) or "")
+        ).strip()
+        raw_path = str(_arr_get(paths, idx) or "").strip()
+
+        image_urls = normalize_image_urls(
+            [raw_path] if raw_path else [],
+            base_url=COMUNIDAD_MADRID_BASE_URL,
+            limit=8,
+        )
+
         zone, municipality = infer_zone_and_municipality(
-            location_hint, fallback_zone="Madrid"
+            address, fallback_zone="Madrid"
         )
-
-        meta_el = card.select_one("p.description")
-        meta_text = _clean_text(meta_el)
-        sqm_el = card.select_one("span.square-meters")
-        size_sqm = _extract_sqm_cm(_clean_text(sqm_el) or meta_text)
-
-        has_elevator: bool | None = None
-        if card.select_one("span.no-elevator") is not None or re.search(
-            r"\bsin\s+ascensor\b", strip_accents(meta_text)
-        ):
-            has_elevator = False
-        elif re.search(r"\b(?:con\s+)?ascensor\b", strip_accents(meta_text)):
-            has_elevator = True
-
-        desc_snippet = _clean_text(card.select_one("div.description"))
-        image_urls = extract_image_urls_from_html_element(
-            card, base_url=COMUNIDAD_MADRID_BASE_URL, limit=8
-        )
-
         property_type, is_shared = _classify_cm_type(
-            place_type, f"{address} {desc_snippet}"
+            place_type, f"{address} {characteristic}"
         )
+        size_sqm = _extract_sqm_cm(characteristic)
 
         counts[nid] = counts.get(nid, 0) + 1
         external_id = nid if counts[nid] == 1 else f"{nid}_{counts[nid]}"
@@ -253,16 +277,14 @@ def parse_comunidad_madrid_search_html(
         desc_parts: list[str] = []
         if place_type:
             desc_parts.append(f"{place_type}.")
-        if zone_label:
-            desc_parts.append(f"Zona: {zone_label}.")
-        if desc_snippet:
-            desc_parts.append(desc_snippet)
+        if characteristic:
+            desc_parts.append(characteristic)
         description = " ".join(desc_parts).strip()
 
+        norm_desc = strip_accents(f"{title} {description}")
+        has_elevator = _detect_elevator_from_text(norm_desc)
+        is_furnished = _detect_furnished_from_text(norm_desc)
         attrs = extract_rental_attributes(title, description, property_type)
-        is_furnished: bool | None = None
-        if re.search(r"\b(?:amueblad[oa]|mobiliario)\b", strip_accents(description)):
-            is_furnished = True
 
         listings.append(
             RawListing(
@@ -275,6 +297,8 @@ def parse_comunidad_madrid_search_html(
                 zone=zone,
                 municipality=municipality,
                 address=address[:500] if address else None,
+                latitude=latitude,
+                longitude=longitude,
                 price=round(price, 2),
                 size_sqm=size_sqm,
                 rooms=1 if is_shared else None,
@@ -290,14 +314,14 @@ def parse_comunidad_madrid_search_html(
             )
         )
 
-    return listings, has_next, total_count
+    return listings
 
 
 def enrich_comunidad_madrid_listing_from_node_json(
     listing: RawListing,
     payload: Any,
 ) -> RawListing:
-    """Enrich a `RawListing` using `/info/node/<nid>?_format=json` without losing card images."""
+    """Enrich a `RawListing` using `/info/node/<nid>?_format=json` without losing catalog images."""
     if not isinstance(payload, dict):
         return listing
 
@@ -328,7 +352,11 @@ def enrich_comunidad_madrid_listing_from_node_json(
         has_elevator = elev_val
 
     notes_raw = _drupal_first_value(payload, "field_notes")
-    notes = re.sub(r"\s+", " ", str(notes_raw)).strip() if isinstance(notes_raw, str) else ""
+    notes = (
+        re.sub(r"\s+", " ", str(notes_raw)).strip()
+        if isinstance(notes_raw, str)
+        else ""
+    )
 
     bills = _drupal_all_values(payload, "field_bills")
     subway = _drupal_all_values(payload, "field_subway")
@@ -384,10 +412,10 @@ def enrich_comunidad_madrid_listing_from_node_json(
         max_roommates = listing.max_roommates
 
     desc_parts: list[str] = []
-    if notes:
-        desc_parts.append(notes)
-    elif listing.description:
+    if listing.description:
         desc_parts.append(listing.description)
+    if notes and notes not in (listing.description or ""):
+        desc_parts.append(notes)
 
     if bills:
         desc_parts.append("Gastos incluidos: " + ", ".join(bills) + ".")
@@ -419,12 +447,10 @@ def enrich_comunidad_madrid_listing_from_node_json(
     if is_shared and max_roommates is None and attrs["max_roommates"] is not None:
         max_roommates = int(attrs["max_roommates"])
 
-    is_furnished = listing.is_furnished
-    if re.search(
-        r"\b(?:amueblad[oa]|mobiliario|equipad[oa])\b",
-        strip_accents(full_description),
-    ):
-        is_furnished = True
+    is_furnished = (
+        listing.is_furnished
+        or _detect_furnished_from_text(strip_accents(full_description))
+    )
 
     return listing.model_copy(
         update={
@@ -441,7 +467,7 @@ def enrich_comunidad_madrid_listing_from_node_json(
             "has_private_bathroom": has_private_bathroom,
             "has_terrace": has_terrace,
             "description": full_description[:2000],
-            # Preserve card image_urls; field_images[*].url is /info/file/<fid>, not a direct image.
+            # Preserve catalog image_urls; field_images[*].url is /info/file/<fid>, not a direct image.
             "image_urls": list(listing.image_urls),
         }
     )
@@ -457,7 +483,7 @@ def _zone_matches(listing: RawListing, zones: list[str]) -> bool:
 
 
 def _pre_filter_matches(listing: RawListing, profile: SearchProfile) -> bool:
-    """Cheap search-card pre-filter prior to node JSON enrichment."""
+    """Cheap catalog pre-filter prior to node JSON enrichment."""
     if profile.living_arrangement == "shared" and not listing.is_shared:
         return False
     if profile.living_arrangement == "entire_place" and listing.is_shared:
@@ -487,7 +513,6 @@ def _pre_filter_matches(listing: RawListing, profile: SearchProfile) -> bool:
             if "room" not in profile.property_types:
                 return False
         else:
-            # Non-shared cards ("Pisos") default to "other" until field_rooms_numbre resolves 1br/2br.
             wants_entire = any(pt in entire_types for pt in profile.property_types)
             if not wants_entire:
                 return False
@@ -510,8 +535,10 @@ def _matches_profile(listing: RawListing, profile: SearchProfile) -> bool:
     if profile.max_price is not None and listing.price > profile.max_price:
         return False
 
-    if profile.min_sqm is not None and (
-        listing.size_sqm is None or listing.size_sqm < profile.min_sqm
+    if (
+        profile.min_sqm is not None
+        and listing.size_sqm is not None
+        and listing.size_sqm < profile.min_sqm
     ):
         return False
 
@@ -537,7 +564,7 @@ def _matches_profile(listing: RawListing, profile: SearchProfile) -> bool:
 
 
 class ComunidadMadridConnector(BaseConnector):
-    """Connector for Comunidad de Madrid 'Vivienda Virtual' student housing board."""
+    """Pure JSON connector for Comunidad de Madrid 'Vivienda Virtual' student housing."""
 
     name = "comunidad_madrid"
 
@@ -546,14 +573,12 @@ class ComunidadMadridConnector(BaseConnector):
         search_url: str = COMUNIDAD_MADRID_SEARCH_URL,
         node_url_template: str = COMUNIDAD_MADRID_NODE_URL_TEMPLATE,
         timeout: float = _DEFAULT_TIMEOUT,
-        max_pages: int = _DEFAULT_MAX_PAGES,
         fetch_details: bool = True,
         max_detail_fetches: int = _DEFAULT_MAX_DETAIL_FETCHES,
     ) -> None:
         self.search_url = search_url
         self.node_url_template = node_url_template
         self.timeout = timeout
-        self.max_pages = max(1, int(max_pages))
         self.fetch_details = fetch_details
         self.max_detail_fetches = max(0, int(max_detail_fetches))
 
@@ -567,52 +592,35 @@ class ComunidadMadridConnector(BaseConnector):
             return []
 
         enabled_profiles = [s for s in searches if s.enabled]
-        html_headers = _cm_headers(
-            settings,
-            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        )
-        json_headers = _cm_headers(settings, "application/json, text/plain, */*")
+        ajax_headers = _cm_json_headers(settings, ajax=True)
+        node_headers = _cm_json_headers(settings, ajax=False)
 
         try:
             with httpx.Client(timeout=self.timeout, follow_redirects=True) as client:
-                raw_cards: list[RawListing] = []
-                nid_counts: dict[str, int] = {}
-
-                for page in range(self.max_pages):
-                    resp = client.get(
-                        self.search_url,
-                        params={"page": str(page)},
-                        headers=html_headers,
+                resp = client.get(
+                    self.search_url,
+                    params=COMUNIDAD_MADRID_AJAX_PARAMS,
+                    headers=ajax_headers,
+                )
+                if not resp.is_success:
+                    logger.warning(
+                        "ComunidadMadridConnector catalog AJAX returned HTTP %d.",
+                        resp.status_code,
                     )
-                    if not resp.is_success:
-                        logger.warning(
-                            "ComunidadMadridConnector search returned HTTP %d on page %d.",
-                            resp.status_code,
-                            page,
-                        )
-                        break
+                    return []
 
-                    page_listings, has_next, _ = parse_comunidad_madrid_search_html(
-                        resp.text, nid_counts=nid_counts
-                    )
-                    if not page_listings:
-                        break
-
-                    raw_cards.extend(page_listings)
-                    if not has_next:
-                        break
-
-                if not raw_cards:
+                catalog = parse_comunidad_madrid_ajax_response(resp.json())
+                if not catalog:
                     return []
 
                 if enabled_profiles:
                     candidates = [
                         item
-                        for item in raw_cards
+                        for item in catalog
                         if any(_pre_filter_matches(item, prof) for prof in enabled_profiles)
                     ]
                 else:
-                    candidates = raw_cards
+                    candidates = catalog
 
                 if not candidates:
                     return []
@@ -631,7 +639,7 @@ class ComunidadMadridConnector(BaseConnector):
                                 det_resp = client.get(
                                     node_url,
                                     params={"_format": "json"},
-                                    headers=json_headers,
+                                    headers=node_headers,
                                 )
                                 if det_resp.is_success:
                                     payload = det_resp.json()
@@ -670,14 +678,14 @@ class ComunidadMadridConnector(BaseConnector):
                     results = enriched
 
                 logger.info(
-                    "ComunidadMadridConnector fetched %d listings (%d pre-filtered from %d cards).",
+                    "ComunidadMadridConnector fetched %d listings (%d pre-filtered from %d JSON items).",
                     len(results),
                     len(candidates),
-                    len(raw_cards),
+                    len(catalog),
                 )
                 return results
-        except httpx.HTTPError as exc:
-            logger.warning("ComunidadMadridConnector HTTP error: %s", exc)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("ComunidadMadridConnector request error: %s", exc)
             return []
         except Exception as exc:  # pragma: no cover - defensive guard
             logger.warning("Unexpected error in ComunidadMadridConnector: %s", exc)

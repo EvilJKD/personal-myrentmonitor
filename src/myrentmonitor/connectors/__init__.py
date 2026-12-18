@@ -25,7 +25,7 @@ from myrentmonitor.connectors.comunidad_madrid import (
     COMUNIDAD_MADRID_SEARCH_URL,
     ComunidadMadridConnector,
     enrich_comunidad_madrid_listing_from_node_json,
-    parse_comunidad_madrid_search_html,
+    parse_comunidad_madrid_ajax_response,
 )
 from myrentmonitor.connectors.erasmusplay import (
     ERASMUSPLAY_COUNT_API_URL,
@@ -70,7 +70,7 @@ __all__ = [
     "parse_badi_room_detail",
     "parse_badi_search_card",
     "parse_badi_search_response",
-    "parse_comunidad_madrid_search_html",
+    "parse_comunidad_madrid_ajax_response",
     "parse_erasmusplay_item",
     "parse_erasmusplay_response",
     "parse_homiii_json",

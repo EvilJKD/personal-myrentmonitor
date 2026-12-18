@@ -99,6 +99,27 @@ def test_check_telegram_ok_and_no_token_leak_on_fail() -> None:
 def test_check_public_connectors_ok_and_antibot_warn() -> None:
     settings = Settings(_env_file=None)
 
+    cm_ajax_payload = [
+        {
+            "command": "settings",
+            "settings": {
+                "facets": {
+                    "map": {
+                        "results": [[40.40, -3.60], [40.31, -3.72]],
+                        "items": {
+                            "parent_id": ["40908", "47004"],
+                            "price": ["489", "1590"],
+                            "characteristic": ["", ""],
+                            "address": ["Madrid, España", "Getafe, Madrid"],
+                            "path": ["", ""],
+                            "type": ["Habitación individual (en piso compartido)", "Pisos"],
+                        },
+                    }
+                }
+            },
+        }
+    ]
+
     with respx.mock(assert_all_called=True) as mock:
         mock.get("https://homiii.com/wp-json/homiii/v1/habitaciones_ver").mock(
             return_value=httpx.Response(200, json=[{"id": "1"}, {"id": "2"}])
@@ -116,13 +137,9 @@ def test_check_public_connectors_ok_and_antibot_warn() -> None:
             return_value=httpx.Response(200, json={"totalHabitaciones": 3578})
         )
         mock.get(
-            "https://www.comunidad.madrid/info/universidades/alojamiento-estudiantes-universitarios"
-        ).mock(
-            return_value=httpx.Response(
-                200,
-                text='<div class="view-header"><div class="summary-result"><p>Mostrando 1 - 30 de 340</p></div></div>',
-            )
-        )
+            "https://www.comunidad.madrid/info/universidades/alojamiento-estudiantes-universitarios",
+            params={"_wrapper_format": "drupal_ajax"},
+        ).mock(return_value=httpx.Response(200, json=cm_ajax_payload))
 
         results = {r.service: r for r in check_public_connectors(settings)}
 
@@ -138,7 +155,7 @@ def test_check_public_connectors_ok_and_antibot_warn() -> None:
     assert results["Conector Aluni"].status == "ok"
     assert "3578 habitaciones" in results["Conector Aluni"].detail
     assert results["Conector Comunidad de Madrid"].status == "ok"
-    assert "340 anuncios" in results["Conector Comunidad de Madrid"].detail
+    assert "API JSON accesible (2 anuncios" in results["Conector Comunidad de Madrid"].detail
 
 
 def test_check_public_connectors_badi_json_ok() -> None:
@@ -182,11 +199,31 @@ def test_check_public_connectors_badi_json_ok() -> None:
             return_value=httpx.Response(200, json={"totalHabitaciones": 900})
         )
         mock.get(
-            "https://www.comunidad.madrid/info/universidades/alojamiento-estudiantes-universitarios"
+            "https://www.comunidad.madrid/info/universidades/alojamiento-estudiantes-universitarios",
+            params={"_wrapper_format": "drupal_ajax"},
         ).mock(
             return_value=httpx.Response(
                 200,
-                text='<div class="view-header"><div class="summary-result"><p>Mostrando 1 - 30 de 340</p></div></div>',
+                json=[
+                    {
+                        "command": "settings",
+                        "settings": {
+                            "facets": {
+                                "map": {
+                                    "results": [[40.40, -3.60]],
+                                    "items": {
+                                        "parent_id": ["40908"],
+                                        "price": ["489"],
+                                        "characteristic": [""],
+                                        "address": ["Madrid"],
+                                        "path": [""],
+                                        "type": ["Habitación individual (en piso compartido)"],
+                                    },
+                                }
+                            }
+                        },
+                    }
+                ],
             )
         )
 
