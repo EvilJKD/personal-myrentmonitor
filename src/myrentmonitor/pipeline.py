@@ -59,7 +59,14 @@ def _load_searches_safe(config_path: str | Path) -> SearchesConfig:
     return load_searches(path)
 
 
-SNAPSHOT_CONNECTORS = {"homiii", "badi", "madrideasy", "erasmusplay", "aluni"}
+SNAPSHOT_CONNECTORS = {
+    "homiii",
+    "badi",
+    "madrideasy",
+    "erasmusplay",
+    "aluni",
+    "comunidad_madrid",
+}
 
 
 def deactivate_stale_listings(

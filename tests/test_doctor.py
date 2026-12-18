@@ -115,10 +115,18 @@ def test_check_public_connectors_ok_and_antibot_warn() -> None:
         mock.post("https://www.aluni.net/es/buscador/crear-consulta").mock(
             return_value=httpx.Response(200, json={"totalHabitaciones": 3578})
         )
+        mock.get(
+            "https://www.comunidad.madrid/info/universidades/alojamiento-estudiantes-universitarios"
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                text='<div class="view-header"><div class="summary-result"><p>Mostrando 1 - 30 de 340</p></div></div>',
+            )
+        )
 
         results = {r.service: r for r in check_public_connectors(settings)}
 
-    assert len(results) == 5
+    assert len(results) == 6
     assert results["Conector Homiii"].status == "ok"
     assert "2 habitaciones" in results["Conector Homiii"].detail
     assert results["Conector Badi"].status == "warn"
@@ -129,6 +137,8 @@ def test_check_public_connectors_ok_and_antibot_warn() -> None:
     assert "28534 anuncios" in results["Conector Erasmus Play"].detail
     assert results["Conector Aluni"].status == "ok"
     assert "3578 habitaciones" in results["Conector Aluni"].detail
+    assert results["Conector Comunidad de Madrid"].status == "ok"
+    assert "340 anuncios" in results["Conector Comunidad de Madrid"].detail
 
 
 def test_check_public_connectors_badi_json_ok() -> None:
@@ -171,6 +181,14 @@ def test_check_public_connectors_badi_json_ok() -> None:
         mock.post("https://www.aluni.net/es/buscador/crear-consulta").mock(
             return_value=httpx.Response(200, json={"totalHabitaciones": 900})
         )
+        mock.get(
+            "https://www.comunidad.madrid/info/universidades/alojamiento-estudiantes-universitarios"
+        ).mock(
+            return_value=httpx.Response(
+                200,
+                text='<div class="view-header"><div class="summary-result"><p>Mostrando 1 - 30 de 340</p></div></div>',
+            )
+        )
 
         results = {r.service: r for r in check_public_connectors(settings)}
 
@@ -178,6 +196,7 @@ def test_check_public_connectors_badi_json_ok() -> None:
     assert "1 anuncios" in results["Conector Badi"].detail
     assert results["Conector Erasmus Play"].status == "ok"
     assert results["Conector Aluni"].status == "ok"
+    assert results["Conector Comunidad de Madrid"].status == "ok"
 
 
 def test_run_doctor_checks_without_public_scrapers(tmp_path: Path) -> None:

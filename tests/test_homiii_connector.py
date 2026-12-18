@@ -145,4 +145,11 @@ def test_homiii_connector_fetch_success_and_error_handling() -> None:
 def test_get_enabled_connectors_registers_all_public_connectors() -> None:
     enabled = get_enabled_connectors(Settings(_env_file=None))
     names = {c.name for c in enabled}
-    assert names == {"homiii", "badi", "madrideasy", "erasmusplay", "aluni"}
+    assert names == {
+        "homiii",
+        "badi",
+        "madrideasy",
+        "erasmusplay",
+        "aluni",
+        "comunidad_madrid",
+    }
