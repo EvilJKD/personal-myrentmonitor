@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from myrentmonitor.config import get_settings
 from myrentmonitor.dashboard import APP_PATH
 from myrentmonitor.db import init_db, session_scope
+from myrentmonitor.dedup import merge_duplicate_listings
 from myrentmonitor.doctor import run_doctor_checks
 from myrentmonitor.models import (
     AIEvaluation,
@@ -266,6 +267,31 @@ def stats_command(
                 "[yellow]No hay anuncios activos con superficie registrada. "
                 "Ejecuta 'myrentmonitor seed-demo' o 'myrentmonitor run'.[/yellow]"
             )
+
+
+@app.command("dedup")
+def dedup_command() -> None:
+    """Detecta y fusiona anuncios duplicados entre plataformas conservando sus precios."""
+    settings = get_settings()
+    init_db(settings.database_url).dispose()
+
+    with session_scope(settings.database_url) as session:
+        summary = merge_duplicate_listings(session)
+
+    table = Table(
+        title="Deduplicación entre plataformas",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    table.add_column("Métrica", style="bold")
+    table.add_column("Total", justify="right", style="green")
+    table.add_row("Ofertas iniciales creadas (backfill)", str(summary["backfilled"]))
+    table.add_row("Duplicados fusionados", str(summary["merged"]))
+    table.add_row(
+        "Anuncios activos en varios portales",
+        str(summary["multi_platform_listings"]),
+    )
+    console.print(table)
 
 
 @app.command("doctor")

@@ -48,6 +48,29 @@ CREATE INDEX IF NOT EXISTS ix_listings_municipality ON public.listings (municipa
 CREATE INDEX IF NOT EXISTS ix_listings_is_active ON public.listings (is_active);
 
 
+CREATE TABLE IF NOT EXISTS public.listing_source_offers (
+    id SERIAL PRIMARY KEY,
+    listing_id INTEGER NOT NULL REFERENCES public.listings(id) ON DELETE CASCADE,
+    source VARCHAR(64) NOT NULL,
+    external_id VARCHAR(255) NOT NULL,
+    url VARCHAR(1024) NOT NULL,
+    title VARCHAR(512) NOT NULL DEFAULT '',
+    price DOUBLE PRECISION NOT NULL,
+    available_from DATE,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    match_confidence DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+    match_reason VARCHAR(128),
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_listing_source_offer UNIQUE (source, external_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_listing_source_offers_listing_id ON public.listing_source_offers (listing_id);
+CREATE INDEX IF NOT EXISTS ix_listing_source_offers_source ON public.listing_source_offers (source);
+CREATE INDEX IF NOT EXISTS ix_listing_source_offers_external_id ON public.listing_source_offers (external_id);
+CREATE INDEX IF NOT EXISTS ix_listing_source_offers_is_active ON public.listing_source_offers (is_active);
+
+
 CREATE TABLE IF NOT EXISTS public.price_history (
     id SERIAL PRIMARY KEY,
     listing_id INTEGER NOT NULL REFERENCES public.listings(id) ON DELETE CASCADE,
@@ -189,6 +212,7 @@ CREATE INDEX IF NOT EXISTS ix_sent_alerts_search_id ON public.sent_alerts (searc
 -- -----------------------------------------------------------------------------
 
 ALTER TABLE public.listings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.listing_source_offers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.price_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transit_info ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transit_cache ENABLE ROW LEVEL SECURITY;
@@ -202,6 +226,12 @@ ALTER TABLE public.sent_alerts ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "listings_select_authenticated" ON public.listings;
 CREATE POLICY "listings_select_authenticated"
     ON public.listings FOR SELECT
+    TO authenticated
+    USING (TRUE);
+
+DROP POLICY IF EXISTS "listing_source_offers_select_authenticated" ON public.listing_source_offers;
+CREATE POLICY "listing_source_offers_select_authenticated"
+    ON public.listing_source_offers FOR SELECT
     TO authenticated
     USING (TRUE);
 

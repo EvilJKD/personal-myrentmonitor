@@ -173,6 +173,11 @@ LISTING_COLUMNS: list[str] = [
     "price_drop_pct",
     "has_price_drop",
     "price_history_points",
+    "source_offers",
+    "platform_count",
+    "is_multi_platform",
+    "price_spread_eur",
+    "all_sources",
 ]
 
 ZONE_STAT_COLUMNS: list[str] = [
@@ -376,6 +381,7 @@ def load_dashboard_data() -> tuple[pd.DataFrame, pd.DataFrame, str]:
                     selectinload(Listing.transit_info),
                     selectinload(Listing.ai_evaluation),
                     selectinload(Listing.price_history),
+                    selectinload(Listing.source_offers),
                 )
             )
             .unique()
@@ -414,6 +420,46 @@ def load_dashboard_data() -> tuple[pd.DataFrame, pd.DataFrame, str]:
 
             avail_val = item.available_from or _extract_fallback_available_from(
                 item.description
+            )
+
+            raw_offers = list(getattr(item, "source_offers", []) or [])
+            active_offers = [o for o in raw_offers if o.is_active]
+            offers_pool = active_offers if active_offers else raw_offers
+            if offers_pool:
+                offers_sorted = sorted(offers_pool, key=lambda o: (o.price, o.source))
+                source_offers = [
+                    {
+                        "source": o.source,
+                        "external_id": o.external_id,
+                        "url": o.url,
+                        "price": float(o.price),
+                        "match_confidence": float(o.match_confidence),
+                        "match_reason": o.match_reason or "",
+                    }
+                    for o in offers_sorted
+                ]
+            else:
+                source_offers = [
+                    {
+                        "source": item.source,
+                        "external_id": item.external_id,
+                        "url": item.url,
+                        "price": float(item.price),
+                        "match_confidence": 1.0,
+                        "match_reason": "primary",
+                    }
+                ]
+
+            distinct_sources: list[str] = []
+            for off in source_offers:
+                if off["source"] not in distinct_sources:
+                    distinct_sources.append(off["source"])
+            platform_count = len(distinct_sources)
+            offer_prices = [off["price"] for off in source_offers]
+            price_spread_eur = (
+                round(max(offer_prices) - min(offer_prices), 2)
+                if platform_count >= 2 and offer_prices
+                else 0.0
             )
 
             listing_rows.append(
@@ -486,6 +532,11 @@ def load_dashboard_data() -> tuple[pd.DataFrame, pd.DataFrame, str]:
                     "price_drop_pct": price_drop_pct,
                     "has_price_drop": has_price_drop,
                     "price_history_points": history_points,
+                    "source_offers": source_offers,
+                    "platform_count": platform_count,
+                    "is_multi_platform": platform_count >= 2,
+                    "price_spread_eur": price_spread_eur,
+                    "all_sources": distinct_sources,
                 }
             )
 
@@ -837,6 +888,10 @@ def inject_custom_css() -> None:
         .mrm-source-row {
             margin-top: 0.28rem;
             margin-bottom: 0.15rem;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.38rem;
         }
         .mrm-source-pill {
             display: inline-flex;
@@ -850,6 +905,25 @@ def inject_custom_css() -> None:
             font-weight: 500;
             color: var(--mrm-ink);
             line-height: 1.25;
+            text-decoration: none;
+        }
+        .mrm-source-pill-link {
+            transition: border-color 0.15s ease, background 0.15s ease;
+        }
+        .mrm-source-pill-link:hover {
+            border-color: var(--mrm-ink);
+            background: #FFFFFF;
+        }
+        .mrm-source-pill-best {
+            border-color: #2F6840;
+            background: #F4F9F5;
+            color: #1F4E2E;
+            font-weight: 600;
+        }
+        .mrm-savings-tag {
+            font-size: 0.73rem;
+            color: #2F6840;
+            font-weight: 500;
         }
         .mrm-source-pill img {
             width: 13px;
@@ -1550,6 +1624,7 @@ def _reset_inline_filters(slider_min: int, slider_max: int) -> None:
     st.session_state["flt_hide_seasonal"] = False
     st.session_state["flt_only_active"] = True
     st.session_state["flt_only_drops"] = False
+    st.session_state["flt_only_multi_platform"] = False
     st.session_state["flt_only_budget"] = False
     st.session_state["flt_expand_ai"] = False
 
@@ -1745,6 +1820,9 @@ def render_inline_filters(
             only_drops = st.checkbox(
                 "Solo bajadas de precio", value=False, key="flt_only_drops"
             )
+            only_multi_platform = st.checkbox(
+                "Solo en varios portales", value=False, key="flt_only_multi_platform"
+            )
 
         opt_c1, opt_c2, opt_c3 = st.columns([1.4, 1.6, 1.0])
         with opt_c1:
@@ -1845,6 +1923,9 @@ def render_inline_filters(
         if only_drops:
             filtered = filtered[filtered["has_price_drop"] == True]  # noqa: E712
 
+        if only_multi_platform:
+            filtered = filtered[filtered["is_multi_platform"] == True]  # noqa: E712
+
         if only_within_budget and user_budget is not None:
             filtered = filtered[filtered["price"] <= user_budget]
 
@@ -1905,8 +1986,14 @@ _SOURCE_META: dict[str, tuple[str, str | None]] = {
 }
 
 
-def _build_source_pill_html(source: str) -> str:
-    """Render a minimal pill tag with the portal favicon and name."""
+def _build_source_pill_html(
+    source: str,
+    *,
+    price: float | None = None,
+    url: str | None = None,
+    is_best: bool = False,
+) -> str:
+    """Render a minimal pill tag with the portal favicon, name, and optional price/link."""
     raw = (source or "").strip().lower()
     label, domain = _SOURCE_META.get(raw, ((source or "Portal").capitalize(), None))
     if domain:
@@ -1917,7 +2004,51 @@ def _build_source_pill_html(source: str) -> str:
         )
     else:
         icon_html = '<span class="mrm-source-dot"></span>'
-    return f'<span class="mrm-source-pill">{icon_html}<span>{_escape(label)}</span></span>'
+
+    text = _escape(label)
+    if price is not None:
+        text += f" · {int(round(float(price)))} €"
+
+    classes = ["mrm-source-pill"]
+    if url:
+        classes.append("mrm-source-pill-link")
+    if is_best:
+        classes.append("mrm-source-pill-best")
+    cls_str = " ".join(classes)
+
+    if url:
+        return (
+            f'<a class="{cls_str}" href="{_escape(url)}" '
+            f'target="_blank" rel="noopener noreferrer">{icon_html}<span>{text}</span></a>'
+        )
+    return f'<span class="{cls_str}">{icon_html}<span>{text}</span></span>'
+
+
+def _build_source_offers_row_html(row: pd.Series) -> str:
+    """Render single portal pill or multi-portal price comparison pills."""
+    offers = row.get("source_offers")
+    if not isinstance(offers, list) or len(offers) <= 1:
+        return _build_source_pill_html(str(row["source"]))
+
+    ordered = sorted(offers, key=lambda o: (float(o.get("price", 0)), str(o.get("source", ""))))
+    min_price = float(ordered[0].get("price", 0))
+    pills = [
+        _build_source_pill_html(
+            str(off.get("source", "")),
+            price=float(off.get("price", 0)),
+            url=str(off.get("url") or "") or None,
+            is_best=(idx == 0 or abs(float(off.get("price", 0)) - min_price) < 0.5),
+        )
+        for idx, off in enumerate(ordered)
+    ]
+
+    p_count = int(row.get("platform_count") or len(ordered))
+    spread = float(row.get("price_spread_eur") or 0.0)
+    note = f"En {p_count} portales"
+    if spread >= 1.0:
+        note += f" · Ahorro {int(round(spread))} €/mes"
+    pills.append(f'<span class="mrm-savings-tag">{_escape(note)}</span>')
+    return "".join(pills)
 
 
 def _build_signal_meter_html(label: str, score: float | int | None) -> str:
@@ -2083,7 +2214,7 @@ def _render_opportunity_card(
     url = _escape(row["url"])
     zone_label = _escape(row["zone_label"])
     prop_label = _escape(row["property_type_label"])
-    source_pill_html = _build_source_pill_html(str(row["source"]))
+    source_pill_html = _build_source_offers_row_html(row)
 
     details: list[str] = [zone_label, prop_label]
     if pd.notna(row["size_sqm"]):
@@ -2389,6 +2520,7 @@ def render_tab_opportunities(
                 "Precio (menor a mayor)",
                 "€/m² (menor a mayor)",
                 "Conectividad (mayor a menor)",
+                "Diferencia entre portales (€)",
                 "Bajada de precio (%)",
                 "Más recientes",
             ],
@@ -2429,6 +2561,12 @@ def render_tab_opportunities(
         sorted_df = sorted_df.sort_values(
             by=["transit_score", "opportunity_score"],
             ascending=[False, False],
+            na_position="last",
+        )
+    elif sort_option == "Diferencia entre portales (€)":
+        sorted_df = sorted_df.sort_values(
+            by=["price_spread_eur", "platform_count", "opportunity_score"],
+            ascending=[False, False, False],
             na_position="last",
         )
     elif sort_option == "Bajada de precio (%)":
@@ -2981,6 +3119,47 @@ def render_tab_map_and_transit(df: pd.DataFrame) -> None:
         _apply_editorial_plotly_layout(fig_map)
         fig_map.update_layout(margin=dict(l=0, r=0, t=10, b=0))
         st.plotly_chart(fig_map, use_container_width=True)
+
+    if "is_multi_platform" in df.columns and df["is_multi_platform"].any():
+        st.markdown("<hr class='mrm-hairline' style='margin:1.5rem 0;' />", unsafe_allow_html=True)
+        st.markdown('<div class="mrm-section-title">Contraste de precios entre portales</div>', unsafe_allow_html=True)
+        multi_df = (
+            df[df["is_multi_platform"] == True]  # noqa: E712
+            .sort_values(by=["price_spread_eur", "platform_count"], ascending=[False, False])
+            .copy()
+        )
+        comp_rows: list[dict[str, Any]] = []
+        for _, mrow in multi_df.head(40).iterrows():
+            offers = sorted(
+                mrow.get("source_offers") or [],
+                key=lambda o: float(o.get("price", 0)),
+            )
+            offers_str = " · ".join(
+                f"{_SOURCE_META.get(str(o.get('source', '')).lower(), (str(o.get('source', '')), None))[0]}: {int(round(float(o.get('price', 0))))} €"
+                for o in offers
+            )
+            best_src = (
+                _SOURCE_META.get(str(offers[0].get("source", "")).lower(), (str(offers[0].get("source", "")), None))[0]
+                if offers
+                else str(mrow["source"])
+            )
+            comp_rows.append(
+                {
+                    "Anuncio": str(mrow["title"]),
+                    "Zona": str(mrow["zone_label"]),
+                    "Portales y precios": offers_str,
+                    "Más barato": f"{best_src} ({int(round(float(mrow['price'])))} €)",
+                    "Ahorro €/mes": round(float(mrow.get("price_spread_eur") or 0.0), 0),
+                }
+            )
+        st.dataframe(
+            pd.DataFrame(comp_rows),
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Ahorro €/mes": st.column_config.NumberColumn(format="%d €"),
+            },
+        )
 
     st.markdown("<hr class='mrm-hairline' style='margin:1.5rem 0;' />", unsafe_allow_html=True)
     st.markdown('<div class="mrm-section-title">Precio frente a conectividad</div>', unsafe_allow_html=True)

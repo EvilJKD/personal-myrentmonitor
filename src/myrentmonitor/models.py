@@ -102,6 +102,44 @@ class Listing(Base):
         cascade="all, delete-orphan",
         order_by="SentAlert.sent_at",
     )
+    source_offers: Mapped[list[ListingSourceOffer]] = relationship(
+        back_populates="listing",
+        cascade="all, delete-orphan",
+        order_by="ListingSourceOffer.price",
+    )
+
+
+class ListingSourceOffer(Base):
+    """Per-platform publication & price tracked for a deduplicated canonical Listing."""
+
+    __tablename__ = "listing_source_offers"
+    __table_args__ = (
+        UniqueConstraint("source", "external_id", name="uq_listing_source_offer"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    listing_id: Mapped[int] = mapped_column(
+        ForeignKey("listings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    external_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    title: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    price: Mapped[float] = mapped_column(Float, nullable=False)
+    available_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, index=True
+    )
+    match_confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    match_reason: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    listing: Mapped[Listing] = relationship(back_populates="source_offers")
 
 
 class PriceHistory(Base):

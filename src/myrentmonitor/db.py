@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -12,9 +13,11 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from myrentmonitor.config import get_settings
+from myrentmonitor.dedup import find_duplicate_listing
 from myrentmonitor.models import (
     Base,
     Listing,
+    ListingSourceOffer,
     PriceHistory,
     RawListing,
     UserProfile,
@@ -143,22 +146,104 @@ def _calc_price_per_sqm(price: float, size_sqm: float | None) -> float | None:
     return None
 
 
+def _sync_canonical_listing_from_offers(
+    session: Session,
+    listing: Listing,
+    now: datetime,
+) -> float | None:
+    """Update canonical price/source/url from the cheapest active offer and log price changes."""
+    offers = list(
+        session.scalars(
+            select(ListingSourceOffer).where(ListingSourceOffer.listing_id == listing.id)
+        ).all()
+    )
+    if not offers:
+        return None
+
+    active_offers = [o for o in offers if o.is_active]
+    pool = active_offers if active_offers else offers
+    best = min(pool, key=lambda o: (o.price, o.first_seen_at, o.id))
+
+    old_price = listing.price
+    new_price = best.price
+    effective_ppsqm = _calc_price_per_sqm(new_price, listing.size_sqm)
+    price_drop_pct: float | None = None
+
+    if abs(new_price - old_price) > 1e-6:
+        if new_price < old_price and old_price > 0:
+            price_drop_pct = round(((old_price - new_price) / old_price) * 100.0, 2)
+        session.add(
+            PriceHistory(
+                listing_id=listing.id,
+                price=new_price,
+                price_per_sqm=effective_ppsqm,
+                recorded_at=now,
+            )
+        )
+
+    listing.price = new_price
+    listing.price_per_sqm = effective_ppsqm
+    listing.source = best.source
+    listing.external_id = best.external_id
+    listing.url = best.url
+    listing.is_active = bool(active_offers)
+    return price_drop_pct
+
+
+def _merge_image_urls(existing_json: str, incoming: list[str], limit: int = 8) -> list[str]:
+    try:
+        current = json.loads(existing_json or "[]")
+        if not isinstance(current, list):
+            current = []
+    except (json.JSONDecodeError, TypeError):
+        current = []
+    merged: list[str] = []
+    seen: set[str] = set()
+    for url in [*current, *incoming]:
+        if isinstance(url, str):
+            clean = url.strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                merged.append(clean)
+                if len(merged) >= limit:
+                    break
+    return merged
+
+
 def upsert_listing(
     session: Session, raw: RawListing
 ) -> tuple[Listing, bool, float | None]:
-    """Insert or update a listing and record price history on creation or price change.
+    """Insert or update a listing and its per-platform offer, keeping the lowest price.
 
     Returns:
         (listing, is_new, price_drop_pct) where `price_drop_pct` is a positive
-        percentage (e.g. `8.5` for an 8.5% drop) if the price decreased, else `None`.
+        percentage (e.g. `8.5` for an 8.5% drop) if the canonical price decreased, else `None`.
     """
     now = utcnow()
     fingerprint = compute_fingerprint(raw)
     price_per_sqm = _calc_price_per_sqm(raw.price, raw.size_sqm)
 
-    existing = session.scalar(
-        select(Listing).where(Listing.fingerprint == fingerprint)
+    existing: Listing | None = None
+    match_confidence = 1.0
+    match_reason = "same_source_id"
+
+    matched_offer = session.scalar(
+        select(ListingSourceOffer).where(
+            ListingSourceOffer.source == raw.source,
+            ListingSourceOffer.external_id == raw.external_id,
+        )
     )
+    if matched_offer is not None:
+        existing = session.get(Listing, matched_offer.listing_id)
+
+    if existing is None:
+        existing = session.scalar(
+            select(Listing).where(Listing.fingerprint == fingerprint)
+        )
+        if existing is not None:
+            match_confidence = 1.0
+            match_reason = "exact_fingerprint"
+
     if existing is None:
         existing = session.scalar(
             select(Listing).where(
@@ -166,6 +251,11 @@ def upsert_listing(
                 Listing.external_id == raw.external_id,
             )
         )
+
+    if existing is None:
+        fuzzy_match = find_duplicate_listing(session, raw)
+        if fuzzy_match is not None:
+            existing, match_confidence, match_reason = fuzzy_match
 
     if existing is None:
         listing = Listing(
@@ -189,7 +279,7 @@ def upsert_listing(
             floor=raw.floor,
             has_elevator=raw.has_elevator,
             is_furnished=raw.is_furnished,
-            image_urls_json=json.dumps(raw.image_urls),
+            image_urls_json=json.dumps(raw.image_urls[:8]),
             is_shared=raw.is_shared,
             max_roommates=raw.max_roommates,
             has_private_bathroom=raw.has_private_bathroom,
@@ -203,6 +293,22 @@ def upsert_listing(
         session.flush()
 
         session.add(
+            ListingSourceOffer(
+                listing_id=listing.id,
+                source=raw.source,
+                external_id=raw.external_id,
+                url=raw.url,
+                title=raw.title,
+                price=raw.price,
+                available_from=raw.available_from,
+                is_active=True,
+                match_confidence=1.0,
+                match_reason="primary",
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+        )
+        session.add(
             PriceHistory(
                 listing_id=listing.id,
                 price=raw.price,
@@ -211,68 +317,142 @@ def upsert_listing(
             )
         )
         session.flush()
+        session.expire(listing, ["source_offers"])
         return listing, True, None
 
-    old_price = existing.price
-    price_drop_pct: float | None = None
-    effective_size = raw.size_sqm if raw.size_sqm is not None else existing.size_sqm
-    effective_ppsqm = _calc_price_per_sqm(raw.price, effective_size)
-
-    if abs(raw.price - old_price) > 1e-6:
-        if raw.price < old_price and old_price > 0:
-            price_drop_pct = round(((old_price - raw.price) / old_price) * 100.0, 2)
-        existing.price = raw.price
+    # Backfill original offer for legacy rows created before ListingSourceOffer existed
+    existing_offers_count = len(
+        session.scalars(
+            select(ListingSourceOffer.id).where(
+                ListingSourceOffer.listing_id == existing.id
+            )
+        ).all()
+    )
+    if existing_offers_count == 0 and (
+        existing.source != raw.source or existing.external_id != raw.external_id
+    ):
         session.add(
-            PriceHistory(
+            ListingSourceOffer(
                 listing_id=existing.id,
-                price=raw.price,
-                price_per_sqm=effective_ppsqm,
-                recorded_at=now,
+                source=existing.source,
+                external_id=existing.external_id,
+                url=existing.url,
+                title=existing.title,
+                price=existing.price,
+                available_from=existing.available_from,
+                is_active=existing.is_active,
+                match_confidence=1.0,
+                match_reason="legacy_backfill",
+                first_seen_at=existing.first_seen_at,
+                last_seen_at=existing.last_seen_at,
+            )
+        )
+        session.flush()
+
+    same_canonical_source = (
+        existing.source == raw.source and existing.external_id == raw.external_id
+    )
+
+    if matched_offer is None:
+        matched_offer = session.scalar(
+            select(ListingSourceOffer).where(
+                ListingSourceOffer.source == raw.source,
+                ListingSourceOffer.external_id == raw.external_id,
             )
         )
 
-    existing.url = raw.url
-    existing.title = raw.title
-    if raw.description:
-        existing.description = raw.description
-    existing.property_type = raw.property_type
-    existing.zone = raw.zone
-    existing.municipality = raw.municipality
-    if raw.address is not None:
-        existing.address = raw.address
-    if raw.latitude is not None:
-        existing.latitude = raw.latitude
-    if raw.longitude is not None:
-        existing.longitude = raw.longitude
-    if raw.size_sqm is not None:
-        existing.size_sqm = raw.size_sqm
-    existing.price_per_sqm = effective_ppsqm
-    if raw.rooms is not None:
-        existing.rooms = raw.rooms
-    if raw.bathrooms is not None:
-        existing.bathrooms = raw.bathrooms
-    if raw.floor is not None:
-        existing.floor = raw.floor
-    if raw.has_elevator is not None:
-        existing.has_elevator = raw.has_elevator
-    if raw.is_furnished is not None:
-        existing.is_furnished = raw.is_furnished
-    if raw.image_urls:
-        existing.image_urls_json = json.dumps(raw.image_urls)
-    if raw.is_shared is not None:
-        existing.is_shared = raw.is_shared
-    if raw.max_roommates is not None:
-        existing.max_roommates = raw.max_roommates
-    if raw.has_private_bathroom is not None:
-        existing.has_private_bathroom = raw.has_private_bathroom
-    if raw.has_terrace is not None:
-        existing.has_terrace = raw.has_terrace
-    if raw.available_from is not None:
-        existing.available_from = raw.available_from
-    existing.is_active = True
-    existing.last_seen_at = now
+    if matched_offer is None:
+        session.add(
+            ListingSourceOffer(
+                listing_id=existing.id,
+                source=raw.source,
+                external_id=raw.external_id,
+                url=raw.url,
+                title=raw.title,
+                price=raw.price,
+                available_from=raw.available_from,
+                is_active=True,
+                match_confidence=match_confidence,
+                match_reason=match_reason,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+        )
+    else:
+        matched_offer.listing_id = existing.id
+        matched_offer.url = raw.url
+        matched_offer.title = raw.title
+        matched_offer.price = raw.price
+        if raw.available_from is not None:
+            matched_offer.available_from = raw.available_from
+        matched_offer.is_active = True
+        matched_offer.last_seen_at = now
+        if matched_offer.match_reason in (None, ""):
+            matched_offer.match_confidence = match_confidence
+            matched_offer.match_reason = match_reason
 
     session.flush()
+
+    # Merge / enrich metadata on canonical Listing
+    if same_canonical_source:
+        existing.title = raw.title
+        if raw.description:
+            existing.description = raw.description
+        existing.property_type = raw.property_type
+        existing.zone = raw.zone
+        existing.municipality = raw.municipality
+    else:
+        if raw.description and (
+            not existing.description or len(raw.description) > len(existing.description)
+        ):
+            existing.description = raw.description
+
+    if raw.address is not None and (same_canonical_source or not existing.address):
+        existing.address = raw.address
+    if raw.latitude is not None and (same_canonical_source or existing.latitude is None):
+        existing.latitude = raw.latitude
+    if raw.longitude is not None and (same_canonical_source or existing.longitude is None):
+        existing.longitude = raw.longitude
+    if raw.size_sqm is not None and (same_canonical_source or existing.size_sqm is None):
+        existing.size_sqm = raw.size_sqm
+    if raw.rooms is not None and (same_canonical_source or existing.rooms is None):
+        existing.rooms = raw.rooms
+    if raw.bathrooms is not None and (same_canonical_source or existing.bathrooms is None):
+        existing.bathrooms = raw.bathrooms
+    if raw.floor is not None and (same_canonical_source or existing.floor is None):
+        existing.floor = raw.floor
+    if raw.has_elevator is not None and (same_canonical_source or existing.has_elevator is None):
+        existing.has_elevator = raw.has_elevator
+    if raw.is_furnished is not None and (same_canonical_source or existing.is_furnished is None):
+        existing.is_furnished = raw.is_furnished
+    if raw.image_urls:
+        if same_canonical_source:
+            existing.image_urls_json = json.dumps(raw.image_urls[:8])
+        else:
+            existing.image_urls_json = json.dumps(
+                _merge_image_urls(existing.image_urls_json, raw.image_urls)
+            )
+    if raw.is_shared is not None and (same_canonical_source or existing.is_shared is None):
+        existing.is_shared = raw.is_shared
+    if raw.max_roommates is not None and (same_canonical_source or existing.max_roommates is None):
+        existing.max_roommates = raw.max_roommates
+    if raw.has_private_bathroom is not None and (
+        same_canonical_source or existing.has_private_bathroom is None
+    ):
+        existing.has_private_bathroom = raw.has_private_bathroom
+    if raw.has_terrace is not None and (same_canonical_source or existing.has_terrace is None):
+        existing.has_terrace = raw.has_terrace
+    if raw.available_from is not None and (
+        same_canonical_source
+        or existing.available_from is None
+        or raw.available_from < existing.available_from
+    ):
+        existing.available_from = raw.available_from
+
+    existing.last_seen_at = now
+    price_drop_pct = _sync_canonical_listing_from_offers(session, existing, now)
+    session.flush()
+    session.expire(existing, ["source_offers"])
     return existing, False, price_drop_pct
 
 

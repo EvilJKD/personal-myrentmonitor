@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from myrentmonitor.analysis import (
     HEURISTIC_MODEL_NAME,
@@ -22,6 +23,7 @@ from myrentmonitor.auth import SupabaseAuthClient
 from myrentmonitor.config import SearchesConfig, Settings, get_settings, load_searches
 from myrentmonitor.connectors import MockMadridConnector, get_enabled_connectors
 from myrentmonitor.db import (
+    _sync_canonical_listing_from_offers,
     get_or_create_user_profile,
     init_db,
     list_all_enabled_user_alerts,
@@ -32,6 +34,7 @@ from myrentmonitor.db import (
 from myrentmonitor.models import (
     AIEvaluation,
     Listing,
+    ListingSourceOffer,
     PriceHistory,
     RawListing,
     TransitInfo,
@@ -64,31 +67,86 @@ def deactivate_stale_listings(
     sources_with_results: set[str],
     stale_after_hours: int = 48,
 ) -> int:
-    """Mark previously active listings from snapshot sources as inactive if not seen recently."""
+    """Deactivate stale platform offers and mark listings inactive only when all offers expire."""
     eligible_sources = sources_with_results & SNAPSHOT_CONNECTORS
     if not eligible_sources:
         return 0
 
-    cutoff = utcnow() - timedelta(hours=stale_after_hours)
-    active_rows = (
+    now = utcnow()
+    cutoff = now - timedelta(hours=stale_after_hours)
+    affected_listing_ids: set[int] = set()
+
+    stale_offers = (
         session.execute(
-            select(Listing).where(
-                Listing.is_active == True,  # noqa: E712
-                Listing.source.in_(eligible_sources),
+            select(ListingSourceOffer).where(
+                ListingSourceOffer.is_active == True,  # noqa: E712
+                ListingSourceOffer.source.in_(eligible_sources),
             )
         )
         .scalars()
         .all()
     )
+    for offer in stale_offers:
+        last_seen = offer.last_seen_at
+        if last_seen.tzinfo is None:
+            last_seen = last_seen.replace(tzinfo=timezone.utc)
+        if last_seen < cutoff:
+            offer.is_active = False
+            affected_listing_ids.add(offer.listing_id)
 
     deactivated = 0
-    for item in active_rows:
+    if affected_listing_ids:
+        session.flush()
+        affected_listings = (
+            session.execute(
+                select(Listing)
+                .where(Listing.id.in_(affected_listing_ids))
+                .execution_options(populate_existing=True)
+                .options(selectinload(Listing.source_offers))
+            )
+            .scalars()
+            .unique()
+            .all()
+        )
+        for item in affected_listings:
+            active_offers = session.scalars(
+                select(ListingSourceOffer.id).where(
+                    ListingSourceOffer.listing_id == item.id,
+                    ListingSourceOffer.is_active == True,  # noqa: E712
+                )
+            ).all()
+            if active_offers:
+                _sync_canonical_listing_from_offers(session, item, now)
+            elif item.is_active:
+                item.is_active = False
+                deactivated += 1
+        session.flush()
+
+    # Legacy fallback for listings without source_offers rows
+    active_legacy = (
+        session.execute(
+            select(Listing)
+            .where(
+                Listing.is_active == True,  # noqa: E712
+                Listing.source.in_(eligible_sources),
+            )
+            .execution_options(populate_existing=True)
+            .options(selectinload(Listing.source_offers))
+        )
+        .scalars()
+        .unique()
+        .all()
+    )
+    for item in active_legacy:
+        if item.source_offers:
+            continue
         last_seen = item.last_seen_at
         if last_seen.tzinfo is None:
             last_seen = last_seen.replace(tzinfo=timezone.utc)
         if last_seen < cutoff:
             item.is_active = False
             deactivated += 1
+
     return deactivated
 
 
