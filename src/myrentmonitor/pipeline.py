@@ -43,7 +43,10 @@ from myrentmonitor.models import (
     utcnow,
 )
 from myrentmonitor.notifications import dispatch_alerts
-from myrentmonitor.transit import assess_listing_transit
+from myrentmonitor.transit import (
+    assess_listing_transit,
+    load_or_fetch_madrid_transit_index,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -251,24 +254,33 @@ def run_monitor_pipeline(
                 session, sources_with_results
             )
 
-        # 2. Assess transit for new listings or listings missing TransitInfo.
+        # 2. Assess transit in O(1) using a single cached Madrid regional network snapshot.
         transit_by_listing: dict[int, TransitInfo] = {}
+        pending_transit_ids: list[int] = []
         for listing_id, entry in processed.items():
-            listing: Listing = entry["listing"]
             existing_transit = session.execute(
                 select(TransitInfo).where(TransitInfo.listing_id == listing_id)
             ).scalar_one_or_none()
-
             if entry["is_new"] or existing_transit is None:
-                transit_info = assess_listing_transit(
+                pending_transit_ids.append(listing_id)
+            else:
+                transit_by_listing[listing_id] = existing_transit
+
+        if pending_transit_ids:
+            network_index = load_or_fetch_madrid_transit_index(
+                session, cfg, use_network=use_network_transit
+            )
+            # Never fall back to N+1 per-listing Overpass calls if all mirrors failed.
+            allow_per_listing_network = False
+            for listing_id in pending_transit_ids:
+                listing: Listing = processed[listing_id]["listing"]
+                transit_by_listing[listing_id] = assess_listing_transit(
                     session,
                     listing,
                     cfg,
-                    use_network=use_network_transit,
+                    use_network=allow_per_listing_network,
+                    network_index=network_index,
                 )
-            else:
-                transit_info = existing_transit
-            transit_by_listing[listing_id] = transit_info
 
         # 3. Recompute daily zone stats before AI benchmarking.
         compute_daily_zone_stats(session)

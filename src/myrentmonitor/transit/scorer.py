@@ -20,11 +20,16 @@ from myrentmonitor.models import (
     utcnow,
 )
 from myrentmonitor.transit.geocoder import geocode_address
-from myrentmonitor.transit.overpass import query_nearby_transit
+from myrentmonitor.transit.overpass import (
+    TransitNetworkIndex,
+    fetch_madrid_transit_network,
+    query_nearby_transit,
+)
 
 logger = logging.getLogger(__name__)
 
 CACHE_TTL_DAYS = 30
+MADRID_NETWORK_CACHE_KEY = "madrid_transit_network_v1"
 WALKING_METERS_PER_MIN = 80.0
 
 # Regexes for Spanish listing text fallback
@@ -356,17 +361,62 @@ def _is_cache_fresh(updated_at: datetime, now: datetime) -> bool:
     return (now - updated_at) <= timedelta(days=CACHE_TTL_DAYS)
 
 
+def load_or_fetch_madrid_transit_index(
+    session: Session,
+    settings: Settings,
+    use_network: bool = True,
+) -> TransitNetworkIndex | None:
+    """Load the regional Madrid transit index from cache or download it once (O(1))."""
+    now = utcnow()
+    cached = session.get(TransitCache, MADRID_NETWORK_CACHE_KEY)
+    if cached is not None and _is_cache_fresh(cached.updated_at, now):
+        try:
+            payload = json.loads(cached.payload_json)
+            if isinstance(payload, dict) and (
+                payload.get("metro") or payload.get("cercanias") or payload.get("bus")
+            ):
+                return TransitNetworkIndex(payload, freshly_fetched=False)
+        except (json.JSONDecodeError, ValueError) as exc:
+            logger.warning("Invalid regional TransitCache JSON: %s", exc)
+
+    if not use_network:
+        return None
+
+    network = fetch_madrid_transit_network(
+        overpass_url=settings.overpass_url,
+        user_agent=settings.user_agent,
+    )
+    if network is None:
+        return None
+
+    payload_json = json.dumps(network, ensure_ascii=False, separators=(",", ":"))
+    if cached is None:
+        session.add(
+            TransitCache(
+                cell_key=MADRID_NETWORK_CACHE_KEY,
+                payload_json=payload_json,
+                updated_at=now,
+            )
+        )
+    else:
+        cached.payload_json = payload_json
+        cached.updated_at = now
+    session.flush()
+    return TransitNetworkIndex(network, freshly_fetched=True)
+
+
 def assess_listing_transit(
     session: Session,
     listing: Listing,
     settings: Settings,
     use_network: bool = True,
+    network_index: TransitNetworkIndex | None = None,
 ) -> TransitInfo:
     """Assess public transit accessibility for a listing and persist TransitInfo.
 
-    Uses a 30-day spatial grid cache (``TransitCache``, cell key ``f"{lat:.3f},{lon:.3f}"``)
-    to avoid redundant Overpass API calls, and falls back to Spanish text extraction
-    if network calls are disabled or fail.
+    When ``network_index`` is provided (O(1) regional snapshot), distances are computed
+    directly in memory with zero per-listing HTTP requests. Otherwise falls back to
+    the 30-day per-cell ``TransitCache`` + Overpass or Spanish text extraction.
     """
     lat = listing.latitude
     lon = listing.longitude
@@ -388,40 +438,47 @@ def assess_listing_transit(
     now = utcnow()
 
     if lat is not None and lon is not None:
-        cell_key = f"{lat:.3f},{lon:.3f}"
-        cached = session.get(TransitCache, cell_key)
-        if cached is not None and _is_cache_fresh(cached.updated_at, now):
-            try:
-                payload = json.loads(cached.payload_json)
-                if isinstance(payload, dict):
-                    assessment = _assessment_from_overpass_payload(
-                        payload, source="cache"
-                    )
-            except (json.JSONDecodeError, ValueError) as exc:
-                logger.warning("Invalid TransitCache JSON for %s: %s", cell_key, exc)
-
-        if assessment is None and use_network:
-            overpass_data = query_nearby_transit(
-                lat=lat,
-                lon=lon,
-                overpass_url=settings.overpass_url,
-                user_agent=settings.user_agent,
+        if network_index is not None:
+            local_data = network_index.query_nearby(lat=lat, lon=lon)
+            assessment = _assessment_from_overpass_payload(
+                local_data,
+                source="overpass" if network_index.freshly_fetched else "cache",
             )
-            if overpass_data is not None:
-                payload_json = json.dumps(overpass_data, ensure_ascii=False)
-                if cached is None:
-                    cached = TransitCache(
-                        cell_key=cell_key,
-                        payload_json=payload_json,
-                        updated_at=now,
-                    )
-                    session.add(cached)
-                else:
-                    cached.payload_json = payload_json
-                    cached.updated_at = now
-                assessment = _assessment_from_overpass_payload(
-                    overpass_data, source="overpass"
+        else:
+            cell_key = f"{lat:.3f},{lon:.3f}"
+            cached = session.get(TransitCache, cell_key)
+            if cached is not None and _is_cache_fresh(cached.updated_at, now):
+                try:
+                    payload = json.loads(cached.payload_json)
+                    if isinstance(payload, dict):
+                        assessment = _assessment_from_overpass_payload(
+                            payload, source="cache"
+                        )
+                except (json.JSONDecodeError, ValueError) as exc:
+                    logger.warning("Invalid TransitCache JSON for %s: %s", cell_key, exc)
+
+            if assessment is None and use_network:
+                overpass_data = query_nearby_transit(
+                    lat=lat,
+                    lon=lon,
+                    overpass_url=settings.overpass_url,
+                    user_agent=settings.user_agent,
                 )
+                if overpass_data is not None:
+                    payload_json = json.dumps(overpass_data, ensure_ascii=False)
+                    if cached is None:
+                        cached = TransitCache(
+                            cell_key=cell_key,
+                            payload_json=payload_json,
+                            updated_at=now,
+                        )
+                        session.add(cached)
+                    else:
+                        cached.payload_json = payload_json
+                        cached.updated_at = now
+                    assessment = _assessment_from_overpass_payload(
+                        overpass_data, source="overpass"
+                    )
 
     if assessment is None:
         combined_text = f"{listing.title or ''}\n{listing.description or ''}"

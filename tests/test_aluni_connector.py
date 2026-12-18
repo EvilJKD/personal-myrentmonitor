@@ -218,18 +218,65 @@ def test_aluni_connector_fetch_filters_sorts_and_handles_errors() -> None:
         ],
     }
 
+    alcala_payload = {
+        "totalHabitaciones": 1,
+        "habitaciones": [
+            {
+                "id": "8801H1",
+                "pisoId": 8801,
+                "precio": 420,
+                "fotoPreferida": "A1.webp",
+                "modalidadAlquiler": "compartido",
+                "tipoInmueble": "piso",
+                "numeroHabitaciones": 3,
+                "barrio": "Centro",
+                "zona": "Universidad de Alcalá",
+                "wc": 1,
+                "terraza": 1,
+                "ascensor": 1,
+                "fechaLibre": "2027-01-10",
+                "urgencia": 100,
+            }
+        ],
+    }
+
     with respx.mock(assert_all_called=True) as mock:
         mock.post(ALUNI_SEARCH_API_URL).mock(
-            return_value=httpx.Response(200, json=api_payload)
+            side_effect=[
+                httpx.Response(200, json=api_payload),
+                httpx.Response(200, json=alcala_payload),
+            ]
         )
         items = connector.fetch([profile], settings)
 
     # Sorted by available_from ascending: family (2026-12-28) then studio (2027-02-01)
     assert [it.external_id for it in items] == ["512H2", "902H1"]
 
+    alcala_profile = SearchProfile(
+        id="p_alcala",
+        name="Alcala",
+        zones=["Alcala de Henares"],
+    )
     with respx.mock(assert_all_called=True) as mock:
         mock.post(ALUNI_SEARCH_API_URL).mock(
-            return_value=httpx.Response(500, text="Server Error")
+            side_effect=[
+                httpx.Response(200, json=api_payload),
+                httpx.Response(200, json=alcala_payload),
+            ]
+        )
+        alcala_items = connector.fetch([alcala_profile], settings)
+
+    assert len(alcala_items) == 1
+    assert alcala_items[0].external_id == "8801H1"
+    assert alcala_items[0].municipality == "Alcala de Henares"
+    assert alcala_items[0].zone == "Alcala de Henares"
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.post(ALUNI_SEARCH_API_URL).mock(
+            side_effect=[
+                httpx.Response(500, text="Server Error"),
+                httpx.Response(500, text="Server Error"),
+            ]
         )
         err_items = connector.fetch([], settings)
 

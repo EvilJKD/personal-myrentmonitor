@@ -8,11 +8,17 @@ from sqlalchemy.orm import Session
 from myrentmonitor.config import Settings
 from myrentmonitor.db import upsert_listing
 from myrentmonitor.models import RawListing, TransitCache
-from myrentmonitor.transit.overpass import haversine_m
+from myrentmonitor.transit.overpass import (
+    TransitNetworkIndex,
+    compact_overpass_network,
+    haversine_m,
+)
 from myrentmonitor.transit.scorer import (
+    MADRID_NETWORK_CACHE_KEY,
     assess_listing_transit,
     compute_transit_score,
     extract_transit_from_text,
+    load_or_fetch_madrid_transit_index,
 )
 
 
@@ -191,3 +197,114 @@ def test_assess_listing_transit_offline_fallback(
     assert listing.longitude == pytest.approx(-3.7038)
     assert info.source == "text_fallback"
     assert info.transit_score > 0
+
+
+def test_regional_transit_index_serves_multiple_zones_in_o1_calls(
+    db_session: Session,
+    sample_raw_listing: RawListing,
+    sample_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_elements = [
+        {
+            "type": "node",
+            "lat": 40.4169,
+            "lon": -3.7035,
+            "tags": {"station": "subway", "name": "Sol", "line": "1;2;3"},
+        },
+        {
+            "type": "node",
+            "lat": 40.4166,
+            "lon": -3.7032,
+            "tags": {"railway": "station", "network": "Cercanías Madrid", "name": "Sol"},
+        },
+        {
+            "type": "node",
+            "lat": 40.4171,
+            "lon": -3.7030,
+            "tags": {"highway": "bus_stop"},
+        },
+        {
+            "type": "node",
+            "lat": 40.4345,
+            "lon": -3.7038,
+            "tags": {"station": "subway", "name": "Bilbao", "line": "1;4"},
+        },
+    ]
+    network = compact_overpass_network(raw_elements)
+    assert len(network["metro"]) == 2
+    assert len(network["cercanias"]) == 1
+    assert len(network["bus"]) == 1
+
+    fetch_calls = 0
+
+    def fake_fetch_network(*args, **kwargs):
+        nonlocal fetch_calls
+        fetch_calls += 1
+        return network
+
+    monkeypatch.setattr(
+        "myrentmonitor.transit.scorer.fetch_madrid_transit_network",
+        fake_fetch_network,
+    )
+
+    # First load downloads once and caches in TransitCache
+    idx1 = load_or_fetch_madrid_transit_index(db_session, sample_settings, use_network=True)
+    db_session.commit()
+    assert idx1 is not None
+    assert idx1.freshly_fetched is True
+    assert fetch_calls == 1
+    assert db_session.get(TransitCache, MADRID_NETWORK_CACHE_KEY) is not None
+
+    # Second load hits DB cache with 0 HTTP calls
+    idx2 = load_or_fetch_madrid_transit_index(db_session, sample_settings, use_network=True)
+    assert idx2 is not None
+    assert idx2.freshly_fetched is False
+    assert fetch_calls == 1
+
+    # Assess two listings in completely different zones using the in-memory index
+    l_sol, _, _ = upsert_listing(
+        db_session,
+        sample_raw_listing.model_copy(
+            update={
+                "external_id": "sol-1",
+                "address": "Puerta del Sol 1",
+                "latitude": 40.4170,
+                "longitude": -3.7034,
+                "zone": "Centro",
+            }
+        ),
+    )
+    l_bilbao, _, _ = upsert_listing(
+        db_session,
+        sample_raw_listing.model_copy(
+            update={
+                "external_id": "bilbao-1",
+                "address": "Glorieta de Bilbao 1",
+                "latitude": 40.4342,
+                "longitude": -3.7038,
+                "zone": "Chamberi",
+            }
+        ),
+    )
+    db_session.commit()
+
+    t_sol = assess_listing_transit(
+        db_session, l_sol, sample_settings, use_network=False, network_index=idx2
+    )
+    t_bilbao = assess_listing_transit(
+        db_session, l_bilbao, sample_settings, use_network=False, network_index=idx2
+    )
+    db_session.commit()
+
+    assert t_sol.nearest_metro_name == "Sol"
+    assert t_sol.nearest_cercanias_name == "Sol"
+    assert t_sol.bus_stops_within_300m == 1
+    assert t_sol.source == "cache"
+    assert t_sol.transit_score >= 85
+
+    assert t_bilbao.nearest_metro_name == "Bilbao"
+    assert t_bilbao.nearest_metro_distance_m is not None
+    assert t_bilbao.nearest_metro_distance_m < 100.0
+    assert t_bilbao.source == "cache"
+    assert fetch_calls == 1

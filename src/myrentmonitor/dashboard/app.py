@@ -100,6 +100,13 @@ MADRID_DEFAULT_ZONES: list[str] = [
     "Majadahonda",
     "Tres Cantos",
     "San Sebastián de los Reyes",
+    "Alcalá de Henares",
+    "Torrejón de Ardoz",
+    "Coslada",
+    "Rivas-Vaciamadrid",
+    "Boadilla del Monte",
+    "Pinto",
+    "Parla",
 ]
 
 DEFAULT_PROPERTY_TYPES: list[str] = ["room", "studio", "1br", "2br"]
@@ -2223,7 +2230,7 @@ def _render_opportunity_card(
         details.append(f"{int(row['rooms'])} hab.")
     if pd.notna(row["bathrooms"]):
         details.append(f"{int(row['bathrooms'])} baño(s)")
-    if row["floor"]:
+    if pd.notna(row["floor"]) and str(row["floor"]).strip() and str(row["floor"]).strip().lower() != "nan":
         details.append(f"Planta {_escape(row['floor'])}")
     if row["has_elevator"] is True:
         details.append("Ascensor")
@@ -3014,15 +3021,71 @@ def render_tab_trends(
     st.plotly_chart(fig_dist, use_container_width=True)
 
 
-def render_tab_map_and_transit(df: pd.DataFrame) -> None:
-    """Render interactive Carto Positron map and Price vs Transit scatter."""
+def _extract_selected_listing_ids(
+    map_event: Any, geo_df: pd.DataFrame
+) -> list[int]:
+    """Extract clicked listing IDs from a Streamlit Plotly selection event."""
+    if not map_event:
+        return []
+    selection = (
+        map_event.get("selection")
+        if hasattr(map_event, "get")
+        else getattr(map_event, "selection", None)
+    )
+    if not selection:
+        return []
+    points = (
+        selection.get("points")
+        if hasattr(selection, "get")
+        else getattr(selection, "points", None)
+    )
+    if not points:
+        return []
+
+    selected_ids: list[int] = []
+    seen: set[int] = set()
+    for pt in points:
+        lid: int | None = None
+        custom = pt.get("customdata") if isinstance(pt, dict) else None
+        if isinstance(custom, (list, tuple)) and len(custom) >= 10:
+            try:
+                lid = int(custom[9])
+            except (TypeError, ValueError):
+                lid = None
+        if lid is None and isinstance(pt, dict):
+            raw_idx = pt.get("point_index")
+            if raw_idx is None:
+                raw_idx = pt.get("pointIndex")
+            if raw_idx is not None:
+                try:
+                    idx = int(raw_idx)
+                    if 0 <= idx < len(geo_df):
+                        lid = int(geo_df.iloc[idx]["id"])
+                except (TypeError, ValueError, KeyError):
+                    lid = None
+        if lid is not None and lid not in seen:
+            seen.add(lid)
+            selected_ids.append(lid)
+    return selected_ids
+
+
+def render_tab_map_and_transit(
+    df: pd.DataFrame,
+    auth_user: AuthUser | None = None,
+    saved_map: dict[int, dict[str, str | None]] | None = None,
+    expand_ai: bool = False,
+    monthly_budget: float | None = None,
+    move_in_date: date | None = None,
+) -> None:
+    """Render interactive Carto Positron map (click a point to view listing) and Price vs Transit scatter."""
     if df.empty:
         st.info("No hay anuncios filtrados para mostrar en el mapa.")
         return
 
     st.markdown('<div class="mrm-section-title">Mapa de anuncios</div>', unsafe_allow_html=True)
+    st.caption("Haz clic en cualquier punto del mapa para ver la ficha completa del anuncio debajo.")
 
-    geo_df = df.dropna(subset=["latitude", "longitude"]).copy()
+    geo_df = df.dropna(subset=["latitude", "longitude"]).reset_index(drop=True).copy()
     if geo_df.empty:
         st.info(
             "Ninguno de los anuncios filtrados tiene coordenadas geográficas (`latitude`, `longitude`)."
@@ -3096,6 +3159,7 @@ def render_tab_map_and_transit(df: pd.DataFrame) -> None:
                 "metro_hover",
                 "cercanias_hover",
                 "bus_stops_within_300m",
+                "id",
             ],
             zoom=11,
             center={"lat": center_lat or MADRID_CENTER_LAT, "lon": center_lon or MADRID_CENTER_LON},
@@ -3117,8 +3181,41 @@ def render_tab_map_and_transit(df: pd.DataFrame) -> None:
             ),
         )
         _apply_editorial_plotly_layout(fig_map)
-        fig_map.update_layout(margin=dict(l=0, r=0, t=10, b=0))
-        st.plotly_chart(fig_map, use_container_width=True)
+        fig_map.update_layout(
+            margin=dict(l=0, r=0, t=10, b=0),
+            clickmode="event+select",
+        )
+        map_event = st.plotly_chart(
+            fig_map,
+            use_container_width=True,
+            key="listings_interactive_map",
+            on_select="rerun",
+            selection_mode=("points",),
+        )
+
+        selected_ids = _extract_selected_listing_ids(map_event, geo_df)
+        if selected_ids:
+            sel_df = geo_df[geo_df["id"].isin(selected_ids)].copy()
+            if not sel_df.empty:
+                sel_title = (
+                    "Anuncio seleccionado en el mapa"
+                    if len(sel_df) == 1
+                    else f"{len(sel_df)} anuncios seleccionados en el mapa"
+                )
+                st.markdown(
+                    f'<div class="mrm-section-title" style="margin-top:0.8rem;">{sel_title}</div>',
+                    unsafe_allow_html=True,
+                )
+                for _, sel_row in sel_df.head(10).iterrows():
+                    _render_opportunity_card(
+                        sel_row,
+                        auth_user=auth_user,
+                        saved_map=saved_map,
+                        key_prefix="map_sel",
+                        expand_ai=expand_ai,
+                        monthly_budget=monthly_budget,
+                        move_in_date=move_in_date,
+                    )
 
     if "is_multi_platform" in df.columns and df["is_multi_platform"].any():
         st.markdown("<hr class='mrm-hairline' style='margin:1.5rem 0;' />", unsafe_allow_html=True)
@@ -3386,12 +3483,33 @@ def render_tab_price_drops(df: pd.DataFrame) -> None:
     st.plotly_chart(fig_hist, use_container_width=True)
 
 
+_MARKET_SUBVIEW_TO_PARAM: dict[str, str] = {
+    "Tendencias": "tendencias",
+    "Mapa y conectividad": "mapa",
+    "Historial de bajadas": "bajadas",
+}
+_PARAM_TO_MARKET_SUBVIEW: dict[str, str] = {
+    v: k for k, v in _MARKET_SUBVIEW_TO_PARAM.items()
+}
+
+
 def render_tab_market_and_map(
     df: pd.DataFrame,
     zone_stats_df: pd.DataFrame,
     filters_meta: dict[str, Any],
+    auth_user: AuthUser | None = None,
+    saved_map: dict[int, dict[str, str | None]] | None = None,
+    expand_ai: bool = False,
+    monthly_budget: float | None = None,
+    move_in_date: date | None = None,
 ) -> None:
     """Render View 3: Unified Market Trends, Transit Map, and Price Drops."""
+    if "market_subview" not in st.session_state:
+        qp_sub = str(st.query_params.get("sub", "")).strip().lower()
+        st.session_state["market_subview"] = _PARAM_TO_MARKET_SUBVIEW.get(
+            qp_sub, "Tendencias"
+        )
+
     section = st.radio(
         "Sección de mercado",
         options=["Tendencias", "Mapa y conectividad", "Historial de bajadas"],
@@ -3399,12 +3517,22 @@ def render_tab_market_and_map(
         key="market_subview",
         label_visibility="collapsed",
     )
+    sub_param = _MARKET_SUBVIEW_TO_PARAM.get(section, "tendencias")
+    if st.query_params.get("sub") != sub_param:
+        st.query_params["sub"] = sub_param
     st.markdown("<hr class='mrm-hairline' style='margin:0.5rem 0 1rem 0;' />", unsafe_allow_html=True)
 
     if section == "Tendencias":
         render_tab_trends(df, zone_stats_df, filters_meta)
     elif section == "Mapa y conectividad":
-        render_tab_map_and_transit(df)
+        render_tab_map_and_transit(
+            df,
+            auth_user=auth_user,
+            saved_map=saved_map,
+            expand_ai=expand_ai,
+            monthly_budget=monthly_budget,
+            move_in_date=move_in_date,
+        )
     else:
         render_tab_price_drops(df)
 
@@ -3839,6 +3967,8 @@ def render_profile_and_alerts_page(
         ):
             st.session_state["current_page"] = "dashboard"
             st.session_state.pop("editing_profile_field", None)
+            if "page" in st.query_params:
+                del st.query_params["page"]
             st.rerun()
 
     st.markdown(
@@ -4136,6 +4266,7 @@ def main() -> None:
                 key="nav_profile_alerts_btn",
             ):
                 st.session_state["current_page"] = "profile_alerts"
+                st.query_params["page"] = "perfil"
                 st.rerun()
             if st.button(
                 "Cerrar sesión",
@@ -4145,10 +4276,17 @@ def main() -> None:
                 st.session_state.pop("auth_user", None)
                 st.session_state["current_page"] = "dashboard"
                 st.session_state.pop("editing_profile_field", None)
+                if "page" in st.query_params:
+                    del st.query_params["page"]
                 st.rerun()
 
     st.markdown("<hr class='mrm-hairline' style='margin:0.65rem 0 0.85rem 0;' />", unsafe_allow_html=True)
 
+    if "current_page" not in st.session_state:
+        qp_page = str(st.query_params.get("page", "")).strip().lower()
+        st.session_state["current_page"] = (
+            "profile_alerts" if qp_page == "perfil" else "dashboard"
+        )
     current_page = st.session_state.get("current_page", "dashboard")
     if current_page == "profile_alerts":
         render_profile_and_alerts_page(auth_user, user_profile, listings_df)
@@ -4207,18 +4345,38 @@ def main() -> None:
     saved_count = len(saved_map)
     saved_tab_label = f"Guardados ({saved_count})" if saved_count > 0 else "Guardados"
 
-    tab_explore, tab_saved, tab_market = st.tabs(
-        [
-            "Explorar",
-            saved_tab_label,
-            "Mercado y Mapa",
-        ]
+    tab_options = ["explorar", "guardados", "mercado"]
+    tab_labels = {
+        "explorar": "Explorar",
+        "guardados": saved_tab_label,
+        "mercado": "Mercado y Mapa",
+    }
+    if "main_active_tab" not in st.session_state:
+        qp_tab = str(st.query_params.get("tab", "explorar")).strip().lower()
+        st.session_state["main_active_tab"] = (
+            qp_tab if qp_tab in tab_options else "explorar"
+        )
+
+    active_tab = st.segmented_control(
+        "Navegación principal",
+        options=tab_options,
+        format_func=lambda k: tab_labels[k],
+        key="main_active_tab",
+        label_visibility="collapsed",
     )
+    if active_tab not in tab_options:
+        active_tab = "explorar"
+    if st.query_params.get("tab") != active_tab:
+        st.query_params["tab"] = active_tab
+    if active_tab != "mercado" and "sub" in st.query_params:
+        del st.query_params["sub"]
+
+    st.markdown("<hr class='mrm-hairline' style='margin:0.45rem 0 1rem 0;' />", unsafe_allow_html=True)
 
     expand_ai = bool(filters_meta.get("expand_ai_by_default", False))
     move_in_date = filters_meta.get("move_in_date")
 
-    with tab_explore:
+    if active_tab == "explorar":
         render_tab_opportunities(
             filtered_df,
             auth_user=auth_user,
@@ -4227,8 +4385,7 @@ def main() -> None:
             monthly_budget=monthly_budget,
             move_in_date=move_in_date,
         )
-
-    with tab_saved:
+    elif active_tab == "guardados":
         render_tab_saved(
             listings_df,
             auth_user=auth_user,
@@ -4236,14 +4393,22 @@ def main() -> None:
             expand_ai=expand_ai,
             monthly_budget=monthly_budget,
         )
-
-    with tab_market:
-        render_tab_market_and_map(filtered_df, zone_stats_df, filters_meta)
+    else:
+        render_tab_market_and_map(
+            filtered_df,
+            zone_stats_df,
+            filters_meta,
+            auth_user=auth_user,
+            saved_map=saved_map,
+            expand_ai=expand_ai,
+            monthly_budget=monthly_budget,
+            move_in_date=move_in_date,
+        )
 
     st.markdown(
         """
         <div class="mrm-footer">
-            <span>MyRentMonitor Madrid · Homiii, Badi, MadridEasy &amp; Erasmus Play · OpenStreetMap Overpass</span>
+            <span>MyRentMonitor Madrid · Homiii, Badi, MadridEasy, Erasmus Play &amp; Aluni · OpenStreetMap Overpass</span>
             <span>Datos actualizados por ejecución del pipeline</span>
         </div>
         """,

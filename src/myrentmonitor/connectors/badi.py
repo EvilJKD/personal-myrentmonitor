@@ -45,12 +45,12 @@ _DEFAULT_TIMEOUT = 25.0
 _DEFAULT_MAX_PAGES = 3
 _DEFAULT_MAX_DETAIL_FETCHES = 60
 
-# Bounding box covering Madrid capital and inner metropolitan ring.
+# Bounding box covering Madrid capital and metropolitan ring (including Alcalá de Henares).
 _MADRID_BOUNDS_PARAMS: dict[str, Any] = {
-    "bounds[ne][lat]": 40.5638,
-    "bounds[ne][lng]": -3.5249,
-    "bounds[sw][lat]": 40.3120,
-    "bounds[sw][lng]": -3.8342,
+    "bounds[ne][lat]": 40.5800,
+    "bounds[ne][lng]": -3.3200,
+    "bounds[sw][lat]": 40.2500,
+    "bounds[sw][lng]": -3.9200,
 }
 
 _ANTIBOT_MARKERS = (

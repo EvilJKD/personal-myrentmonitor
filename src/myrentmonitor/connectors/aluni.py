@@ -34,6 +34,16 @@ ALUNI_MADRID_CITY: dict[str, Any] = {
     "latitud": 40.43318,
     "longitud": -3.715737,
 }
+ALUNI_ALCALA_CITY: dict[str, Any] = {
+    "id": "6",
+    "nombre": "Alcalá de Henares",
+    "latitud": 40.480561,
+    "longitud": -3.369831,
+}
+ALUNI_MADRID_REGION_CITIES: tuple[dict[str, Any], ...] = (
+    ALUNI_MADRID_CITY,
+    ALUNI_ALCALA_CITY,
+)
 
 _DEFAULT_TIMEOUT = 30.0
 _DEFAULT_MAX_ITEMS = 250
@@ -62,14 +72,15 @@ def _aluni_headers(settings: Settings) -> dict[str, str]:
 def build_aluni_search_payload(
     todas: bool = True,
     reference_date: date | None = None,
+    city: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the JSON payload for `POST /es/buscador/crear-consulta` in Madrid."""
+    """Build the JSON payload for `POST /es/buscador/crear-consulta`."""
     ref = reference_date or date.today()
     arrival = (ref + timedelta(days=14)).strftime("%d/%m/%Y")
     departure = (ref + timedelta(days=195)).strftime("%d/%m/%Y")
     return {
         "id": "",
-        "ciudad": dict(ALUNI_MADRID_CITY),
+        "ciudad": dict(city or ALUNI_MADRID_CITY),
         "sexo": "0",
         "fechaLlegada": arrival,
         "fechaSalida": departure,
@@ -163,7 +174,12 @@ def _parse_iso_date(raw: Any) -> date | None:
         return None
 
 
-def parse_aluni_item(item: dict[str, Any]) -> RawListing | None:
+def parse_aluni_item(
+    item: dict[str, Any],
+    *,
+    default_zone: str = "Madrid",
+    default_municipality: str = "Madrid",
+) -> RawListing | None:
     """Parse one Aluni `habitaciones` JSON dict into a normalized `RawListing`."""
     if not isinstance(item, dict):
         return None
@@ -215,9 +231,12 @@ def parse_aluni_item(item: dict[str, Any]) -> RawListing | None:
     location_hint = " ".join(
         part for part in (raw_barrio, raw_zona, codigo_postal) if part
     )
-    zone, municipality = infer_zone_and_municipality(
-        location_hint, fallback_zone="Madrid"
-    )
+    if default_municipality != "Madrid":
+        zone, municipality = default_zone, default_municipality
+    else:
+        zone, municipality = infer_zone_and_municipality(
+            location_hint, fallback_zone=default_zone
+        )
 
     clean_barrio = _clean_barrio(raw_barrio)
     addr_base = clean_barrio or raw_zona
@@ -327,6 +346,9 @@ def parse_aluni_item(item: dict[str, Any]) -> RawListing | None:
 
 def parse_aluni_response(
     payload: Any,
+    *,
+    default_zone: str = "Madrid",
+    default_municipality: str = "Madrid",
 ) -> tuple[list[tuple[RawListing, int]], int]:
     """Parse `/es/buscador/crear-consulta` JSON into `([(listing, urgencia)], total)`."""
     if not isinstance(payload, dict):
@@ -342,7 +364,11 @@ def parse_aluni_response(
     results: list[tuple[RawListing, int]] = []
     seen_ids: set[str] = set()
     for item in raw_items:
-        listing = parse_aluni_item(item)
+        listing = parse_aluni_item(
+            item,
+            default_zone=default_zone,
+            default_municipality=default_municipality,
+        )
         if listing is None or listing.external_id in seen_ids:
             continue
         seen_ids.add(listing.external_id)
@@ -391,7 +417,7 @@ def _matches_profile(listing: RawListing, profile: SearchProfile) -> bool:
 
 
 class AluniConnector(BaseConnector):
-    """Direct JSON search API connector for Aluni student rooms in Madrid."""
+    """Direct JSON search API connector for Aluni student rooms in Madrid and Alcalá de Henares."""
 
     name = "aluni"
 
@@ -400,10 +426,12 @@ class AluniConnector(BaseConnector):
         search_url: str = ALUNI_SEARCH_API_URL,
         max_items: int = _DEFAULT_MAX_ITEMS,
         timeout_seconds: float = _DEFAULT_TIMEOUT,
+        cities: tuple[dict[str, Any], ...] = ALUNI_MADRID_REGION_CITIES,
     ) -> None:
         self.search_url = search_url
         self.max_items = max(1, int(max_items))
         self.timeout_seconds = timeout_seconds
+        self.cities = cities
 
     def is_configured(self, settings: Settings) -> bool:
         return True
@@ -416,7 +444,7 @@ class AluniConnector(BaseConnector):
 
         enabled_profiles = [s for s in searches if s.enabled]
         headers = _aluni_headers(settings)
-        payload = build_aluni_search_payload(todas=True)
+        parsed_by_id: dict[str, tuple[RawListing, int]] = {}
 
         try:
             with httpx.Client(
@@ -424,22 +452,36 @@ class AluniConnector(BaseConnector):
                 follow_redirects=True,
                 headers=headers,
             ) as client:
-                resp = client.post(self.search_url, json=payload)
-                if not resp.is_success:
-                    logger.warning(
-                        "AluniConnector search returned HTTP %d.",
-                        resp.status_code,
+                for city in self.cities:
+                    payload = build_aluni_search_payload(todas=True, city=city)
+                    resp = client.post(self.search_url, json=payload)
+                    if not resp.is_success:
+                        logger.warning(
+                            "AluniConnector search returned HTTP %d for %s.",
+                            resp.status_code,
+                            city.get("nombre"),
+                        )
+                        continue
+                    data = resp.json()
+                    city_name = str(city.get("nombre") or "Madrid")
+                    is_alcala = "alcala" in strip_accents(city_name)
+                    default_zone = "Alcala de Henares" if is_alcala else "Madrid"
+                    default_muni = "Alcala de Henares" if is_alcala else "Madrid"
+                    pairs, _ = parse_aluni_response(
+                        data,
+                        default_zone=default_zone,
+                        default_municipality=default_muni,
                     )
-                    return []
-                data = resp.json()
+                    for listing, urgencia in pairs:
+                        parsed_by_id.setdefault(listing.external_id, (listing, urgencia))
         except httpx.HTTPError as exc:
             logger.warning("AluniConnector HTTP error: %s", exc)
-            return []
         except Exception as exc:  # pragma: no cover - defensive guard
             logger.warning("Unexpected error in AluniConnector: %s", exc)
-            return []
 
-        parsed_pairs, _ = parse_aluni_response(data)
+        parsed_pairs = list(parsed_by_id.values())
+        if not parsed_pairs:
+            return []
         if enabled_profiles:
             filtered = [
                 (listing, urgencia)
