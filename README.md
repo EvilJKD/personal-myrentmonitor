@@ -1,283 +1,108 @@
-# 🏠 MyRentMonitor Madrid
+# MyRentMonitor Madrid
 
-Monitor inteligente y **100 % gratuito** del mercado de alquiler en **Madrid capital y alrededores** (habitaciones, estudios y pisos de 1–2 dormitorios).
+MyRentMonitor es una aplicación gratuita pensada para monitorear el mercado de alquiler en Madrid capital y alrededores, cubriendo habitaciones, estudios y pisos de 1 o 2 dormitorios. El proyecto recolecta publicaciones directamente desde las APIs JSON de cinco portales, detecta anuncios duplicados entre plataformas comparando sus precios, calcula la conectividad real en transporte público, evalúa cada oportunidad con Google Gemini y envía alertas por Telegram. Todo se consulta desde una UI minimalista construida con Streamlit y Plotly.
 
-MyRentMonitor recopila anuncios de **Homiii** y **Badi**, calcula su **conectividad real en transporte público** (Metro, Cercanías Renfe y autobuses EMT/interurbanos), registra el **historial de bajadas de precio**, evalúa cada vivienda como oportunidad con **Google Gemini** y envía **alertas instantáneas por Telegram**, todo acompañado de un **dashboard interactivo en Streamlit + Plotly**.
+## Qué hace el proyecto
 
----
+- *Ingesta directa desde cinco portales* > Se conecta sin scraping frágil a Homiii, Badi (API JSON con token de invitado), MadridEasy, Erasmus Play y Aluni. Adicional a esto, incluye un conector mock para pruebas locales sin conexión.
+- *Deduplicación y contraste de precios* > Cuando una misma habitación o piso aparece en varias plataformas, el motor de `dedup.py` cruza dirección normalizada, proximidad geográfica, superficie, atributos y texto para agruparlo en un solo anuncio. Cada publicación conserva el enlace y precio individual de cada portal en `listing_source_offers`, dejando visible la opción más barata y el ahorro mensual estimado.
+- *Conectividad en transporte público* > Geocodifica con OpenStreetMap Nominatim y consulta Overpass API para medir la distancia al Metro (con líneas), Cercanías Renfe y paradas de bus en un radio de 300 m. Utiliza caché geográfica de 30 días en base de datos para no saturar el servicio y un failsafe por análisis de texto.
+- *Evaluación de oportunidades con IA* > Utiliza `gemini-2.5-flash` en capa gratuita con salida JSON estructurada para puntuar cada vivienda de 0 a 100, detectar alquileres temporales, gastos incluidos o comisiones de agencia y comparar el precio frente a la media de la zona. Si no se configura `GEMINI_API_KEY`, entra automáticamente un evaluador heurístico local.
+- *UI minimalista y filtros de alquiler* > La interfaz prescinde de la barra lateral fija y agrupa todos los filtros en un desplegable superior (zona, tipo, convivencia, máximo de compañeros, fecha de entrada `available_from`, baño privado, terraza, ascensor, amueblado, gastos incluidos y anuncios presentes en varios portales). Cada tarjeta incluye galería de fotos con visor, píldoras con favicon y precio por portal, además de una vista dedicada de Perfil y Alertas accesible desde la barra superior.
+- *Cuentas multi-usuario y notificaciones por Telegram* > Trabaja con Supabase Auth en producción y soporta un bypass local restringido exclusivamente a `localhost` para desarrollo. Cada usuario administra su `Telegram Chat ID` y sus alertas personalizadas desde la aplicación, con `config/searches.yaml` como respaldo global y control en `sent_alerts` para no repetir avisos.
 
-## ✨ Qué hace MyRentMonitor
+## First Steps (modo local)
 
-- **Ingesta enfocada en Homiii y Badi**:
-  - **Homiii (`HomiiiConnector`)**: consulta directa al endpoint público REST JSON (`homiii.com/wp-json/homiii/v1/habitaciones_ver`) con habitaciones y coliving en Madrid y corona metropolitana.
-  - **Badi (`BadiConnector`)**: conector directo (`badi.com`) para habitaciones y pisos compartidos en Madrid.
-  - **Modo Demo (`MockMadridConnector`)** con 18 anuncios realistas en Madrid y alrededores + 14 días de histórico sintético.
-- **Análisis de conectividad en transporte público (0–100)**:
-  - Geocodifica direcciones con **OpenStreetMap Nominatim** (con fallback por centroides de barrios/municipios de Madrid).
-  - Consulta **Overpass API** para localizar la estación de **Metro** más cercana (distancia y líneas), estación de **Cercanías Renfe**, paradas de **bus en 300 m** y bus más cercano.
-  - Cachea celdas geográficas (`TransitCache`, TTL 30 días) para no saturar Overpass y dispone de fallback por extracción de texto en español.
-- **Evaluación de oportunidades con Google Gemini (0–100)**:
-  - Usa `gemini-2.5-flash` (capa gratuita) con salida JSON estructurada entrenada para el mercado madrileño.
-  - Detecta automáticamente **alquileres de temporada**, **gastos incluidos**, **comisiones/honorarios de agencia**, pros, contras y comparación porcentual frente a la media de la zona (`price_vs_zone_pct`).
-  - Incluye un evaluador heurístico determinista automático si no configuras `GEMINI_API_KEY`.
-- **Seguimiento de precios y tendencias por zona**:
-  - Registra cada cambio de precio en `price_history` y calcula estadísticas diarias (`zone_daily_stats`) de media/mediana de precio y €/m² por barrio/municipio y tipología.
-- **Filtros estándar avanzados de alquiler**:
-  - Filtra tanto en el dashboard como en tus alertas por **modalidad de convivencia** (`Todos`, `Piso completo` o `Piso compartido`), **máximo de compañeros de piso**, **baño privado / en suite**, **terraza / balcón**, **ascensor**, **amueblado** y **gastos incluidos**.
-  - Los conectores extraen automáticamente estos atributos (desde campos estructurados de API/JSON y análisis de texto en español) junto con la galería de fotos del anuncio.
-- **Carrusel de fotos y visor lightbox interactivo**:
-  - Cada tarjeta de vivienda muestra una tira horizontal de miniaturas (hasta 4 vistas previas con indicador `+N`) y un botón **`🖼️ Ver galería (N fotos)`** que abre un visor lightbox nativo con navegación *Anterior / Siguiente*, salto rápido y enlace a la imagen original (hasta 8 fotos externas deduplicadas por anuncio).
-- **Cuentas multi-usuario y alertas personalizadas por Telegram**:
-  - Soporte nativo para **Supabase Auth** (registro e inicio de sesión por email/contraseña) con modo **Cuenta Local** determinista (incluyendo botón rápido *Entrar con cuenta Demo*) cuando se ejecuta en local.
-  - Cada usuario gestiona su perfil de notificación (`Telegram Chat ID`) y sus alertas guardadas en base de datos (`user_profiles` y `user_search_alerts`) desde la pestaña **⚙️ Mis Alertas**, manteniendo `config/searches.yaml` como fallback global.
-  - Nunca repite alertas ya enviadas (`sent_alerts` deduplica de forma independiente por usuario, anuncio, alerta y canal).
-- **Dashboard interactivo (`Streamlit` + `Plotly`)**:
-  - Identidad visual propia con logo SVG, cuenta de usuario y filtros estándar en la barra lateral.
-  - Pestañas: **🔥 Oportunidades** (con carrusel de fotos y visor lightbox), **📈 Tendencias por Zona**, **🚇 Mapa y Conectividad**, **📉 Historial de Bajadas** y **⚙️ Mis Alertas** (gestor multi-usuario en BD + vista de `config/searches.yaml`).
-
----
-
-## 🚀 Inicio rápido en 2 minutos (Modo Demo)
-
-Requiere **Python 3.11+**.
+El proyecto requiere Python 3.11 o superior. Para levantar una prueba local rápida con datos de demostración, sigue estos pasos.
 
 ```bash
-# 1. Clona el repositorio y crea un entorno virtual
-git clone <URL_DE_TU_REPO> MyRentMonitor
-cd MyRentMonitor
+git clone https://github.com/EvilJKD/personal-myrentmonitor.git
+cd personal-myrentmonitor
 python -m venv .venv
 
 # Windows (PowerShell)
 .venv\Scripts\Activate.ps1
-# Linux / macOS
+# Linux o macOS
 # source .venv/bin/activate
 
-# 2. Instala el proyecto
 pip install --upgrade pip
 pip install -e .
 
-# 3. Carga los datos de demostración (18 anuncios de Madrid + 14 días de tendencias y bajadas)
 myrentmonitor seed-demo
-
-# 4. Lanza el dashboard interactivo
-myrentmonitor dashboard
+myrentmonitor dashboard --local-bypass
 ```
 
-Abre `http://localhost:8501` en tu navegador y explora las oportunidades, el mapa de Metro/Cercanías, las tendencias por zona y el historial de bajadas.
+Con esto la interfaz queda disponible en `http://localhost:8501`. Es importante mencionar que el flag `--local-bypass` (o `ALLOW_LOCAL_AUTH_BYPASS=true` en `.env`) solo funciona en `localhost` y queda deshabilitado automáticamente cuando la aplicación se despliega en la nube.
 
-### Comandos CLI disponibles
+## Comandos del CLI
 
-| Comando | Descripción |
-|---|---|
-| `myrentmonitor init-db` | Crea las tablas en la base de datos configurada (`DATABASE_URL`). |
-| `myrentmonitor seed-demo` | Pobla la BD con anuncios realistas de Madrid y 14 días de histórico sintético. |
-| `myrentmonitor run` | Ejecuta un ciclo completo de ingesta, transporte, tendencias, IA y alertas. |
-| `myrentmonitor run --demo --dry-run --no-network-transit` | Prueba el pipeline completo en modo local sin credenciales ni envíos reales. |
-| `myrentmonitor dashboard` | Abre el dashboard de Streamlit en `http://localhost:8501`. |
-| `myrentmonitor stats` | Muestra conteos de la BD y top zonas ordenadas por €/m². |
+- *`myrentmonitor init-db`* > Crea las tablas y aplica las migraciones pendientes en la base de datos configurada en `DATABASE_URL`.
+- *`myrentmonitor seed-demo`* > Carga anuncios sintéticos de Madrid con 14 días de historial de precios y estadísticas de zona.
+- *`myrentmonitor run`* > Ejecuta el pipeline completo de recolección, deduplicación, transporte, estadísticas diarias, evaluación con IA y envío de alertas. Admite `--demo`, `--dry-run` y `--no-network-transit`.
+- *`myrentmonitor dedup`* > Analiza los anuncios ya guardados en base de datos, completa ofertas faltantes y fusiona duplicados entre plataformas conservando marcadores y precios por portal.
+- *`myrentmonitor dashboard`* > Lanza la aplicación de Streamlit en el puerto 8501 (acepta `--port` y `--local-bypass`).
+- *`myrentmonitor stats`* > Muestra el resumen de registros por tabla y el ranking de zonas por precio medio por metro cuadrado.
+- *`myrentmonitor doctor`* > Verifica en vivo la conexión a base de datos, Supabase Auth, Gemini, Telegram, Overpass y los cinco conectores públicos.
 
----
+## Despliegue gratuito en la nube
 
-## ☁️ Despliegue gratis multi-usuario con Supabase + Streamlit Cloud + GitHub Actions
+La aplicación está preparada para correr sin costo combinando Supabase (PostgreSQL y autenticación), GitHub Actions (recolección automática cada 3 horas) y Streamlit Community Cloud (UI web).
 
-Con MyRentMonitor v2 puedes desplegar una instancia **multi-usuario 100 % gratuita** donde cada persona inicia sesión con su cuenta, guarda sus propios filtros (piso completo o compartido, máximo de compañeros, baño privado, terraza, ascensor, amueblado, gastos incluidos) y recibe alertas en su propio Telegram:
+Primero, crea un proyecto gratuito en Supabase y ejecuta el contenido completo de `supabase/schema.sql` en el SQL Editor. Esto genera las tablas del sistema (incluyendo `listing_source_offers` y `user_saved_listings`), sus índices y las políticas de Row Level Security para aislar los datos de cada usuario.
 
-### Paso 1: Crear proyecto gratuito en Supabase y aplicar `supabase/schema.sql`
-1. Crea una cuenta y un proyecto gratuito en [Supabase](https://supabase.com).
-2. En el menú lateral de tu proyecto, abre **SQL Editor → New query**.
-3. Copia y pega el contenido completo de [`supabase/schema.sql`](supabase/schema.sql) y pulsa **Run**.
-   - Esto crea las **9 tablas** del sistema (`listings`, `price_history`, `transit_info`, `ai_evaluations`, `zone_daily_stats`, `transit_cache`, `user_profiles`, `user_search_alerts` y `sent_alerts`), sus índices y activa **Row Level Security (RLS)**: los datos de mercado son de lectura compartida para usuarios autenticados, mientras que cada perfil, alerta y registro de envío queda aislado por `auth.uid()::text`.
-4. *(Opcional)* En **Authentication → Providers → Email**, revisa si deseas requerir confirmación por email al registrarse o permitir acceso inmediato.
+Segundo, copia las credenciales de tu proyecto. En Project Settings, sección Database, toma la cadena de conexión URI en modo Session Pooler (`*.pooler.supabase.com`) para `DATABASE_URL`, ya que el host directo suele depender de IPv6 y puede fallar en entornos como GitHub Actions o Windows. En la sección API copia Project URL para `SUPABASE_URL` y la llave pública para `SUPABASE_ANON_KEY`.
 
-### Paso 2: Copiar `DATABASE_URL`, `SUPABASE_URL` y `SUPABASE_ANON_KEY`
-1. **Base de datos (`DATABASE_URL`)**: ve a **Project Settings → Database → Connection string → URI** y selecciona el modo **Transaction / Session Pooler** (recomendado para Streamlit Cloud y GitHub Actions). Copia la URI PostgreSQL con tu contraseña (MyRentMonitor adapta automáticamente `postgresql://` al driver `psycopg` v3).
-2. **Autenticación (`SUPABASE_URL` y `SUPABASE_ANON_KEY`)**: ve a **Project Settings → API** y copia:
-   - **Project URL** → `SUPABASE_URL`
-   - **anon / public key** → `SUPABASE_ANON_KEY`
+Tercero, crea tu bot de Telegram hablando con `@BotFather` (`/newbot`) para obtener `TELEGRAM_BOT_TOKEN`. Inicia una conversación con el bot enviando `/start` y consulta tu identificador numérico usando `@userinfobot`.
 
-### Paso 3: Desplegar el dashboard gratis en Streamlit Community Cloud
-1. Sube tu repositorio a GitHub y conéctalo en [share.streamlit.io](https://share.streamlit.io).
-2. Selecciona como archivo principal: `src/myrentmonitor/dashboard/app.py`.
-3. En **Advanced settings → Secrets**, pega tus credenciales en formato TOML:
-   ```toml
-   DATABASE_URL = "postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres?sslmode=require"
-   SUPABASE_URL = "https://<ref>.supabase.co"
-   SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-   ```
-4. Pulsa **Deploy**. Al abrir la app, la barra lateral mostrará el inicio de sesión y registro con **Supabase Auth**, cada usuario sincronizará automáticamente su `user_profile` y podrá gestionar sus alertas personales en **⚙️ Mis Alertas**.
+Cuarto, configura los secretos en tu repositorio de GitHub (Settings, Secrets and variables, Actions). El workflow `.github/workflows/monitor.yml` utiliza `DATABASE_URL` y `TELEGRAM_BOT_TOKEN` como base, más `GEMINI_API_KEY` de forma opcional si quieres evaluación con Gemini y `TELEGRAM_CHAT_ID` solo si deseas recibir alertas de los perfiles globales de `config/searches.yaml`. El proceso corre automáticamente cada 3 horas y también se puede lanzar a mano desde la pestaña Actions con `workflow_dispatch`.
 
-### Paso 4: Activar GitHub Actions para alertas automáticas cada 3 horas
-1. El repositorio ya incluye [`.github/workflows/monitor.yml`](.github/workflows/monitor.yml), programado cada 3 horas (`0 */3 * * *`) y ejecutable manualmente con `workflow_dispatch`.
-2. En tu repositorio de GitHub, ve a **Settings → Secrets and variables → Actions → New repository secret** y añade:
-   - **Obligatorio**: `DATABASE_URL` (la misma cadena de conexión de Supabase).
-   - **Canales de envío**: `TELEGRAM_BOT_TOKEN` (el bot enviará mensajes al `telegram_chat_id` configurado por cada usuario en su perfil).
-   - **IA**: `GEMINI_API_KEY` (`HomiiiConnector` y `BadiConnector` no requieren API keys).
-   - *(Opcional)* `TELEGRAM_CHAT_ID` solo si también quieres recibir alertas de los perfiles globales de `config/searches.yaml`.
-3. En la pestaña **Actions**, ejecuta manualmente **MyRentMonitor Scheduled Run** para comprobar la primera ejecución. En cada ciclo, el pipeline recopila anuncios, evalúa transporte e IA, carga todas las alertas activas de `user_search_alerts` y envía alertas personalizadas e independientes a cada usuario registrado.
+Quinto, publica la interfaz en Streamlit Community Cloud conectando el repositorio en la rama `main` con el archivo principal `src/myrentmonitor/dashboard/app.py`. En la sección de Secrets agrega las variables en formato TOML sin activar el bypass local.
 
----
-
-## ☁️ Configuración de fuentes y servicios gratuitos (referencia detallada)
-
-Puedes ejecutar MyRentMonitor en la nube **sin pagar nada** combinando capas gratuitas:
-- **Base de datos**: PostgreSQL en **Neon** o **Supabase** (en lugar del SQLite local).
-- **IA**: **Google Gemini API** (`gemini-2.5-flash`).
-- **Alertas**: **Bot de Telegram**.
-- **Ingesta**: **Homiii** (REST JSON directo) y **Badi** (conector directo).
-- **Automatización**: **GitHub Actions** cada 3 horas (`.github/workflows/monitor.yml`).
-- **Dashboard público/privado**: **Streamlit Community Cloud** o **Docker**.
-
-Copia `.env.example` a `.env` para pruebas locales:
-
-```bash
-cp .env.example .env
+```toml
+DATABASE_URL = "postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres?sslmode=require"
+SUPABASE_URL = "https://<ref>.supabase.co"
+SUPABASE_ANON_KEY = "<tu-anon-key>"
 ```
 
-### 1. Base de datos PostgreSQL (Neon o Supabase)
+Una vez desplegada la app, inicia sesión con tu cuenta de Supabase, entra en tu menú de usuario arriba a la derecha, abre Perfil y Alertas, guarda tu `Telegram Chat ID` y configura tus búsquedas. Adicional a esto, si prefieres correr todo con contenedores, el repositorio incluye `Dockerfile` y `docker-compose.yml` (`docker compose up -d --build` para el dashboard o `--profile monitor` para sumar el ciclo programado).
 
-1. Crea un proyecto gratuito en [Neon](https://neon.tech) o [Supabase](https://supabase.com).
-2. Copia la cadena de conexión PostgreSQL (`postgresql://usuario:password@host/db?sslmode=require`).
-3. Configúrala en `DATABASE_URL` (MyRentMonitor adapta automáticamente `postgres://` y `postgresql://` al driver `psycopg` v3).
+## Configuración de variables y perfiles
 
-### 2. Google Gemini API Key
+Para pruebas locales copia `.env.example` a `.env` y ajusta las variables que necesites. Si dejas `DATABASE_URL` por defecto, el backend trabaja con SQLite en `data/myrentmonitor.db`. Si dejas `GEMINI_API_KEY` vacía, el sistema evalúa oportunidades con reglas locales sin que la ejecución crashee.
 
-1. Entra en [Google AI Studio](https://aistudio.google.com/apikey) y genera una API key gratuita.
-2. Configura:
-   ```env
-   GEMINI_API_KEY=tu_clave_aqui
-   GEMINI_MODEL=gemini-2.5-flash
-   ```
-   *(Si la dejas vacía, MyRentMonitor usará su evaluador heurístico local sin fallar).*
+Las alertas personales se guardan en base de datos desde la UI, pero `config/searches.yaml` sigue disponible como respaldo global con los mismos criterios de filtrado (zonas, tipos `room`, `studio`, `1br`, `2br` u `other`, rango de precio, metros mínimos, modalidad `any`, `entire_place` o `shared`, máximo de compañeros, baño privado, terraza, ascensor, amueblado, gastos incluidos y porcentaje mínimo de bajada de precio).
 
-### 3. Bot de Telegram
-
-1. Habla con [@BotFather](https://t.me/BotFather) en Telegram, envía `/newbot` y copia el token en `TELEGRAM_BOT_TOKEN`.
-2. Envía cualquier mensaje a tu nuevo bot y obtén tu `chat_id` visitando:
-   `https://api.telegram.org/bot<TU_TOKEN>/getUpdates` (o usando [@userinfobot](https://t.me/userinfobot)).
-3. Configura:
-   ```env
-   TELEGRAM_BOT_TOKEN=123456:ABC...
-   TELEGRAM_CHAT_ID=987654321
-   ```
-
-### 4. Automatización con GitHub Actions
-
-El repositorio incluye `.github/workflows/monitor.yml`, que ejecuta `myrentmonitor run` automáticamente **cada 3 horas** (`0 */3 * * *`) y permite ejecuciones manuales (`workflow_dispatch`, incluso en modo `dry_run`).
-
-1. Sube tu repositorio a GitHub.
-2. Ve a **Settings → Secrets and variables → Actions → New repository secret**.
-3. Añade los secretos necesarios:
-   - Obligatorio para persistencia en la nube: `DATABASE_URL`
-   - Recomendados: `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
-4. En la pestaña **Actions**, lanza manualmente **MyRentMonitor Scheduled Run** para verificar la primera ejecución.
-
-### 5. Despliegue del Dashboard
-
-#### Opción A: Streamlit Community Cloud (Gratis)
-1. Conecta tu repositorio en [share.streamlit.io](https://share.streamlit.io).
-2. Selecciona como archivo principal: `src/myrentmonitor/dashboard/app.py`.
-3. En **Advanced settings → Secrets**, añade tu `DATABASE_URL` en formato TOML:
-   ```toml
-   DATABASE_URL = "postgresql://usuario:password@host/db?sslmode=require"
-   ```
-
-#### Opción B: Docker y Docker Compose
-```bash
-# Solo el dashboard (puerto 8501)
-docker compose up -d --build
-
-# Dashboard + monitor programado cada 3 horas
-docker compose --profile monitor up -d --build
-```
-
----
-
-## ⚙️ Filtros estándar, alertas por usuario y `config/searches.yaml`
-
-En la pestaña **⚙️ Mis Alertas** del dashboard, cada usuario autenticado puede:
-- Configurar su **perfil de notificaciones** (`Telegram Chat ID`).
-- Crear, activar/desactivar y eliminar **alertas personalizadas** almacenadas en `user_search_alerts`.
-- Filtrar por todos los **filtros estándar v2**:
-  - `living_arrangement`: `"any"` (todos), `"entire_place"` (piso completo / sin compartir) o `"shared"` (piso compartido / habitación).
-  - `max_roommates`: número máximo de compañeros de piso (p. ej. `2` o `3`).
-  - `private_bathroom_only`: solo anuncios con baño privado / en suite.
-  - `terrace_only`: solo anuncios con terraza, balcón o patio.
-  - `elevator_only`: solo viviendas con ascensor.
-  - `furnished_only`: solo viviendas amuebladas.
-  - `utilities_included_only`: solo viviendas con gastos incluidos.
-
-Además, `config/searches.yaml` sigue funcionando como **fallback global** (y consulta en modo solo lectura dentro del dashboard) y soporta exactamente los mismos filtros v2:
-
-```yaml
-searches:
-  - id: madrid_capital_studios_1br
-    name: "Madrid Capital - Estudios y 1 habitación"
-    enabled: true
-    zones:
-      - Centro
-      - Chamberi
-      - Arganzuela
-      - Tetuan
-      - Retiro
-    property_types:
-      - studio
-      - 1br
-    min_price: 750
-    max_price: 1200
-    min_sqm: 30
-    min_opportunity_score: 72
-    min_transit_score: 60
-    exclude_seasonal: true
-    living_arrangement: entire_place   # any | entire_place | shared
-    max_roommates: null                # p. ej. 2 o 3 para pisos compartidos
-    private_bathroom_only: false
-    terrace_only: false
-    elevator_only: false
-    furnished_only: false
-    utilities_included_only: false
-    notify_on_price_drop_pct: 5.0
-    channels:
-      - telegram
-```
-
-Valores válidos de `property_types`: `room`, `studio`, `1br`, `2br`, `other`.  
-Valores válidos de `living_arrangement`: `any`, `entire_place`, `shared`.  
-Valores válidos de `channels`: `telegram`.
-
----
-
-## 🏗️ Arquitectura del proyecto
+## Arquitectura del proyecto
 
 ```text
 MyRentMonitor/
 ├── config/
-│   └── searches.yaml                 # Perfiles globales de búsqueda (fallback YAML)
+│   └── searches.yaml                 # Perfiles globales de busqueda en YAML
 ├── supabase/
-│   └── schema.sql                    # DDL PostgreSQL (9 tablas) + políticas RLS multi-usuario
+│   └── schema.sql                    # Tablas PostgreSQL y politicas RLS
 ├── .github/workflows/
-│   └── monitor.yml                   # Ejecución automática cada 3h en GitHub Actions
+│   └── monitor.yml                   # Ejecucion programada cada 3h en GitHub Actions
 ├── src/myrentmonitor/
-│   ├── config.py                     # Settings (.env, Supabase) y perfiles SearchProfile v2
-│   ├── models.py                     # Modelos SQLAlchemy (multi-usuario + v2) y DTOs Pydantic
-│   ├── db.py                         # Motor SQLite/PostgreSQL, migración idempotente y CRUD
-│   ├── auth/                         # Cliente Supabase Auth + modo local determinista (UUID5)
-│   ├── pipeline.py                   # Orquestador multi-usuario end-to-end y seeder demo
-│   ├── cli.py                        # CLI con Typer + Rich
-│   ├── connectors/                   # Idealista API, Email IMAP, Apify, Pisos.com, Fotocasa, Badi, Mock
-│   ├── transit/                      # Geocoder Nominatim, Overpass API y Transit Scorer
-│   ├── analysis/                     # Tendencias diarias por zona + Evaluador Gemini/Heurístico
-│   ├── notifications/                # Telegram, Email SMTP y dispatcher multi-usuario deduplicado
-│   └── dashboard/                    # Dashboard Streamlit + Plotly, logo SVG y galería lightbox
-├── tests/                            # Suite de tests offline (pytest)
+│   ├── config.py                     # Settings (.env) y esquemas de SearchProfile
+│   ├── models.py                     # Modelos SQLAlchemy (Listing, ListingSourceOffer, etc.)
+│   ├── dedup.py                      # Motor de deduplicacion y fusion entre plataformas
+│   ├── db.py                         # Conexion SQLite/PostgreSQL, migraciones y upsert
+│   ├── auth/                         # Supabase Auth y modo local con bypass restringido
+│   ├── pipeline.py                   # Orquestador de ingesta, transporte, IA y alertas
+│   ├── cli.py                        # Interfaz de consola con Typer y Rich
+│   ├── doctor.py                     # Diagnostico en vivo de servicios y conectores
+│   ├── connectors/                   # Homiii, Badi, MadridEasy, Erasmus Play, Aluni y Mock
+│   ├── transit/                      # Geocodificacion Nominatim, Overpass y puntaje
+│   ├── analysis/                     # Tendencias diarias por zona y evaluador Gemini/heuristico
+│   ├── notifications/                # Despacho deduplicado de alertas por Telegram
+│   └── dashboard/                    # UI minimalista en Streamlit + Plotly
+├── tests/                            # Suite offline con pytest (85 tests)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── pyproject.toml
-├── README.md
-└── TODO.md                           # Portales pospuestos y hoja de ruta
+└── README.md
 ```
 
----
+## Pruebas
 
-## 📌 Próximos pasos y portales adicionales
-
-Consulta [TODO.md](TODO.md) para ver los portales pospuestos intencionadamente fuera del MVP v1 (**Habitaclia**, **Yaencontre**, **Spotahome**, **Milanuncios** — **Badi** ya está integrado), las mejoras planificadas y una guía rápida para añadir un nuevo conector.
+Para correr la suite completa de tests offline ejecuta `.venv\Scripts\pytest` en Windows o `pytest` con el entorno virtual activo.
