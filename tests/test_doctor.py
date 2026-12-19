@@ -238,6 +238,28 @@ def _mock_new_six_connectors_ok(mock: respx.MockRouter) -> dict[str, respx.Route
     }
 
 
+def _mock_round2_four_connectors_ok(mock: respx.MockRouter) -> None:
+    mock.get("https://www.inlifehousing.com/api/map/query").mock(
+        return_value=httpx.Response(200, json={"total": 2080, "hits": []})
+    )
+    mock.get("https://live4life.com/api/v1/property/cards/").mock(
+        return_value=httpx.Response(200, json={"count": 731, "next": None, "results": []})
+    )
+    mock.get("https://muppy-proxy.muppy.workers.dev").mock(
+        return_value=httpx.Response(
+            200, json={"meta": {"total_count": 187}, "homes": [], "rooms": []}
+        )
+    )
+    mock.post("https://www.dflatmadrid.com/WebService.asmx/Catalog").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "d": '{"Catalog":[{"lodging_id":"1610","city":"Madrid","region":"Retiro","headline":"Piso 1 hab","minimum_monthly_rate":"1150.00","number_of_rooms":"1","surface":"45"}]}'
+            },
+        )
+    )
+
+
 def test_check_public_connectors_ok_and_antibot_warn() -> None:
     settings = Settings(_env_file=None)
 
@@ -283,10 +305,11 @@ def test_check_public_connectors_ok_and_antibot_warn() -> None:
             params={"_wrapper_format": "drupal_ajax"},
         ).mock(return_value=httpx.Response(200, json=cm_ajax_payload))
         new_routes = _mock_new_six_connectors_ok(mock)
+        _mock_round2_four_connectors_ok(mock)
 
         results = {r.service: r for r in check_public_connectors(settings)}
 
-    assert len(results) == 12
+    assert len(results) == 16
     assert results["Conector Homiii"].status == "ok"
     assert "2 habitaciones" in results["Conector Homiii"].detail
     assert results["Conector Badi"].status == "warn"
@@ -322,6 +345,14 @@ def test_check_public_connectors_ok_and_antibot_warn() -> None:
 
     assert results["Conector Nestar Homes"].status == "ok"
     assert "0 viviendas activas en Madrid, 0 hits" in results["Conector Nestar Homes"].detail
+    assert results["Conector Inlife Housing"].status == "ok"
+    assert "2080 anuncios" in results["Conector Inlife Housing"].detail
+    assert results["Conector Live4Life"].status == "ok"
+    assert "731 anuncios" in results["Conector Live4Life"].detail
+    assert results["Conector Muppy"].status == "ok"
+    assert "187 habitaciones" in results["Conector Muppy"].detail
+    assert results["Conector DFLAT Madrid"].status == "ok"
+    assert "1 alojamientos" in results["Conector DFLAT Madrid"].detail
 
 
 def test_check_public_connectors_badi_json_ok() -> None:
@@ -393,10 +424,11 @@ def test_check_public_connectors_badi_json_ok() -> None:
             )
         )
         _mock_new_six_connectors_ok(mock)
+        _mock_round2_four_connectors_ok(mock)
 
         results = {r.service: r for r in check_public_connectors(settings)}
 
-    assert len(results) == 12
+    assert len(results) == 16
     assert results["Conector Badi"].status == "ok"
     assert "1 anuncios" in results["Conector Badi"].detail
     assert results["Conector Erasmus Play"].status == "ok"
@@ -455,10 +487,22 @@ def test_check_public_connectors_new_connector_warns_on_errors_and_bad_shapes() 
         mock.post("https://www.nestarhomes.es/api/flats").mock(
             return_value=httpx.Response(200, json={"message": "error"})
         )
+        mock.get("https://www.inlifehousing.com/api/map/query").mock(
+            return_value=httpx.Response(500)
+        )
+        mock.get("https://live4life.com/api/v1/property/cards/").mock(
+            return_value=httpx.Response(503)
+        )
+        mock.get("https://muppy-proxy.muppy.workers.dev").mock(
+            return_value=httpx.Response(502)
+        )
+        mock.post("https://www.dflatmadrid.com/WebService.asmx/Catalog").mock(
+            return_value=httpx.Response(500)
+        )
 
         results = {r.service: r for r in check_public_connectors(settings)}
 
-    assert len(results) == 12
+    assert len(results) == 16
     for service in (
         "Conector helpHousing",
         "Conector Be Casa",
@@ -466,6 +510,10 @@ def test_check_public_connectors_new_connector_warns_on_errors_and_bad_shapes() 
         "Conector Vivenio",
         "Conector Testa Homes",
         "Conector Nestar Homes",
+        "Conector Inlife Housing",
+        "Conector Live4Life",
+        "Conector Muppy",
+        "Conector DFLAT Madrid",
     ):
         assert results[service].status == "warn"
     assert "sin lista 'results'" in results["Conector helpHousing"].detail

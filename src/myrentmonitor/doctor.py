@@ -39,6 +39,12 @@ from myrentmonitor.connectors.comunidad_madrid import (
     COMUNIDAD_MADRID_SEARCH_URL,
     parse_comunidad_madrid_ajax_response,
 )
+from myrentmonitor.connectors.dflat import (
+    DFLAT_CATALOG_API_URL,
+    DFLAT_CATALOG_PAYLOAD,
+    _dflat_headers,
+    parse_dflat_catalog_response,
+)
 from myrentmonitor.connectors.erasmusplay import ERASMUSPLAY_COUNT_API_URL
 from myrentmonitor.connectors.helphousing import (
     HELPHOUSING_SEARCH_API_URL,
@@ -47,7 +53,22 @@ from myrentmonitor.connectors.helphousing import (
     parse_helphousing_response,
 )
 from myrentmonitor.connectors.homiii import HOMIII_API_URL
+from myrentmonitor.connectors.inlife import (
+    INLIFE_SEARCH_API_URL,
+    _inlife_headers,
+    parse_inlife_response,
+)
+from myrentmonitor.connectors.live4life import (
+    LIVE4LIFE_CARDS_API_URL,
+    _l4l_headers,
+    parse_live4life_response,
+)
 from myrentmonitor.connectors.madrideasy import MADRIDEASY_SEARCH_API_URL
+from myrentmonitor.connectors.muppy import (
+    MUPPY_API_URL,
+    _muppy_headers,
+    parse_muppy_response,
+)
 from myrentmonitor.connectors.nestar import (
     NESTAR_FLATS_API_URL,
     _nestar_headers,
@@ -825,6 +846,146 @@ def check_public_connectors(settings: Settings) -> list[CheckResult]:
             results.append(
                 CheckResult(
                     service="Conector Nestar Homes",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 13. Inlife Housing JSON search API
+        try:
+            resp = client.get(
+                INLIFE_SEARCH_API_URL,
+                params={
+                    "city": "Madrid",
+                    "budgetMax": "1600",
+                    "numTenants": "1",
+                    "sort": "recommended",
+                    "type": "all",
+                    "bounds": "MOBILE",
+                    "page": "0",
+                },
+                headers=_inlife_headers(settings),
+            )
+            if resp.status_code == 200:
+                items, total = parse_inlife_response(resp.json())
+                results.append(
+                    CheckResult(
+                        service="Conector Inlife Housing",
+                        status="ok",
+                        detail=f"API JSON accesible ({total or len(items)} anuncios en Madrid)",
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Inlife Housing",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Inlife Housing",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 14. Live4Life REST JSON API
+        try:
+            resp = client.get(
+                LIVE4LIFE_CARDS_API_URL,
+                params={"zone": "Madrid", "exclude": "IN", "media": "true", "page": "1"},
+                headers=_l4l_headers(settings),
+            )
+            if resp.status_code == 200:
+                items, _, total = parse_live4life_response(resp.json())
+                results.append(
+                    CheckResult(
+                        service="Conector Live4Life",
+                        status="ok",
+                        detail=f"API JSON accesible ({total or len(items)} anuncios en Madrid)",
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Live4Life",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Live4Life",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 15. Muppy Coliving Worker JSON API
+        try:
+            resp = client.get(
+                MUPPY_API_URL,
+                params={"city": "Madrid", "page": "1"},
+                headers=_muppy_headers(settings),
+            )
+            if resp.status_code == 200:
+                items, _, total = parse_muppy_response(resp.json())
+                results.append(
+                    CheckResult(
+                        service="Conector Muppy",
+                        status="ok",
+                        detail=f"API JSON accesible ({total or len(items)} habitaciones en Madrid)",
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector Muppy",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector Muppy",
+                    status="warn",
+                    detail=f"No accesible ({_sanitize_error(exc)})",
+                )
+            )
+
+        # 16. DFLAT Madrid ASMX JSON API
+        try:
+            resp = client.post(
+                DFLAT_CATALOG_API_URL,
+                json=DFLAT_CATALOG_PAYLOAD,
+                headers=_dflat_headers(settings),
+            )
+            if resp.status_code == 200:
+                items = parse_dflat_catalog_response(resp.json())
+                results.append(
+                    CheckResult(
+                        service="Conector DFLAT Madrid",
+                        status="ok",
+                        detail=f"API JSON accesible ({len(items)} alojamientos en Madrid)",
+                    )
+                )
+            else:
+                results.append(
+                    CheckResult(
+                        service="Conector DFLAT Madrid",
+                        status="warn",
+                        detail=f"Respuesta HTTP {resp.status_code}",
+                    )
+                )
+        except Exception as exc:
+            results.append(
+                CheckResult(
+                    service="Conector DFLAT Madrid",
                     status="warn",
                     detail=f"No accesible ({_sanitize_error(exc)})",
                 )

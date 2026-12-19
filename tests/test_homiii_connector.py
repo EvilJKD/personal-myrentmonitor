@@ -158,4 +158,8 @@ def test_get_enabled_connectors_registers_all_public_connectors() -> None:
         "vivenio",
         "testa",
         "nestar",
+        "inlife",
+        "live4life",
+        "muppy",
+        "dflat",
     }

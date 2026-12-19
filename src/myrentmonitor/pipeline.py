@@ -75,6 +75,10 @@ SNAPSHOT_CONNECTORS = {
     "vivenio",
     "testa",
     "nestar",
+    "inlife",
+    "live4life",
+    "muppy",
+    "dflat",
 }
 
 

@@ -78,7 +78,7 @@ def _persist_with_eval(
     return listing, ai_eval, transit
 
 
-def test_pipeline_snapshot_connectors_and_registry_match_12_sources() -> None:
+def test_pipeline_snapshot_connectors_and_registry_match_16_sources() -> None:
     expected = {
         "homiii",
         "badi",
@@ -92,6 +92,10 @@ def test_pipeline_snapshot_connectors_and_registry_match_12_sources() -> None:
         "vivenio",
         "testa",
         "nestar",
+        "inlife",
+        "live4life",
+        "muppy",
+        "dflat",
     }
     assert set(SNAPSHOT_CONNECTORS) == expected
     assert {c.name for c in get_enabled_connectors(Settings(_env_file=None))} == expected

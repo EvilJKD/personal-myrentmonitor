@@ -464,11 +464,15 @@ def get_enabled_connectors(
     from myrentmonitor.connectors.badi import BadiConnector
     from myrentmonitor.connectors.becasa import BeCasaConnector
     from myrentmonitor.connectors.comunidad_madrid import ComunidadMadridConnector
+    from myrentmonitor.connectors.dflat import DflatConnector
     from myrentmonitor.connectors.erasmusplay import ErasmusPlayConnector
     from myrentmonitor.connectors.helphousing import HelpHousingConnector
     from myrentmonitor.connectors.homiii import HomiiiConnector
+    from myrentmonitor.connectors.inlife import InlifeConnector
+    from myrentmonitor.connectors.live4life import Live4LifeConnector
     from myrentmonitor.connectors.madrideasy import MadridEasyConnector
     from myrentmonitor.connectors.mock_connector import MockMadridConnector
+    from myrentmonitor.connectors.muppy import MuppyConnector
     from myrentmonitor.connectors.nestar import NestarHomesConnector
     from myrentmonitor.connectors.testa import TestaHomesConnector
     from myrentmonitor.connectors.vivenio import VivenioConnector
@@ -486,6 +490,10 @@ def get_enabled_connectors(
         VivenioConnector(),
         TestaHomesConnector(),
         NestarHomesConnector(),
+        InlifeConnector(),
+        Live4LifeConnector(),
+        MuppyConnector(),
+        DflatConnector(),
     ]
     enabled = [conn for conn in candidates if conn.is_configured(settings)]
     if include_mock:
