@@ -1,9 +1,9 @@
 name: MyRentMonitor Scheduled Run
 
 on:
-  schedule:
-    # Run every 3 hours (UTC)
-    - cron: "0 */3 * * *"
+  # Paused scheduled runs (uncomment to resume every 3 hours UTC)
+  # schedule:
+  #   - cron: "0 */3 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
